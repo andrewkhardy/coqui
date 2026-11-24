@@ -111,6 +111,7 @@ namespace methods {
 
     void add_Vhf_correction(MBState &mb_state);
     void add_Sigma_dyn_correction(MBState &mb_state, bool subtract_dc=true);
+    void add_nonlocal_corrections(MBState &mb_state, bool corr_only=false);
     template<nda::ArrayOfRank<4> Array_base_t>
     void add_Vcorr_correction(sArray_t<Array_base_t> &sVcorr_skij, MBState &mb_state);
 

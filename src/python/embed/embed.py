@@ -157,7 +157,26 @@ def downfold_2e(h_int, params, *, local_polarizabilities=None):
 
 
 def dmft_embed(mf, params, *, local_hf_potentials=None, local_sigma_dynamic=None,
+               nonlocal_hf_correction=None, nonlocal_sigma_correction=None,
                projector_info=None):
+    """
+    Upfolds corrections in the local basis onto the MBPT solution of the checkpoint and solves Dyson.
+
+    local_hf_potentials, local_sigma_dynamic: {"imp", "dc"} per impurity, the same at every k
+        (shapes (ns, [nImps,] a, b) and (nw, ns, [nImps,] a, b)).
+    nonlocal_hf_correction, nonlocal_sigma_correction: k-resolved corrections already net of
+        their double counting, shapes (ns, nk, [nImps,] a, b) and (nw, ns, nk, [nImps,] a, b) on
+        the fermionic Matsubara mesh of the checkpoint. nk is the full mesh, so the mean field
+        must be run without k-point symmetry. They may be given with or without the local ones.
+    """
+    if nonlocal_hf_correction is not None:
+        nonlocal_hf_correction = np.ascontiguousarray(nonlocal_hf_correction, dtype=complex)
+        if nonlocal_hf_correction.ndim == 4:
+            nonlocal_hf_correction = np.expand_dims(nonlocal_hf_correction, axis=2)
+    if nonlocal_sigma_correction is not None:
+        nonlocal_sigma_correction = np.ascontiguousarray(nonlocal_sigma_correction, dtype=complex)
+        if nonlocal_sigma_correction.ndim == 5:
+            nonlocal_sigma_correction = np.expand_dims(nonlocal_sigma_correction, axis=3)
 
     if local_sigma_dynamic is not None and local_hf_potentials is not None:
         required_keys = {"imp", "dc"}
@@ -178,7 +197,8 @@ def dmft_embed(mf, params, *, local_hf_potentials=None, local_sigma_dynamic=None
     if projector_info is None:
         embed_cxx.dmft_embed_with_projector_from_h5(
             mf, json.dumps(params),
-            local_hf_potentials, local_sigma_dynamic
+            local_hf_potentials, local_sigma_dynamic,
+            nonlocal_hf_correction, nonlocal_sigma_correction
         )
     else:
         proj_mat = projector_info.get("proj_mat")
@@ -187,4 +207,5 @@ def dmft_embed(mf, params, *, local_hf_potentials=None, local_sigma_dynamic=None
         embed_cxx.dmft_embed(
             mf, json.dumps(params), proj_mat, band_window, kpts_w90,
             local_hf_potentials, local_sigma_dynamic,
+            nonlocal_hf_correction, nonlocal_sigma_correction,
         )

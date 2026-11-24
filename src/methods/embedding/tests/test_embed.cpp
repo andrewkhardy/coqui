@@ -321,6 +321,54 @@ TEST_CASE("downfold_1e_mb_qp", "[methods][embed][df_1e]") {
     }
   }
 
+  TEST_CASE("upfold_k_resolved", "[methods][embed]") {
+    auto& mpi = utils::make_unit_test_mpi_context();
+    auto [outdir, prefix] = utils::utest_filename("qe_svo222_sym");
+    auto mf = std::make_shared<mf::MF>(mf::default_MF(mpi, "qe_svo222_sym"));
+    projector_t proj(*mf, outdir + "/../mlwf/svo.mlwf.h5", false, false);
+
+    long ns = proj.C_skIai().shape(0), nk = mf->nkpts_ibz(), nbnd = mf->nbnd();
+    long nI = proj.nImps(), n = proj.nImpOrbs(), nts = 3;
+    auto O_ab = [](long a, long b) { return ComplexType(0.1 * (a + b + 1), 0.05 * (a - b)); };
+
+    nda::array<ComplexType, 4> O_sIab(ns, nI, n, n);
+    nda::array<ComplexType, 5> Oc_skIab(ns, nk, nI, n, n), Ok_skIab(ns, nk, nI, n, n);
+    nda::array<ComplexType, 5> O_tsIab(nts, ns, nI, n, n);
+    nda::array<ComplexType, 6> Oc_tskIab(nts, ns, nk, nI, n, n);
+    for (long s = 0; s < ns; ++s)
+      for (long I = 0; I < nI; ++I)
+        for (long a = 0; a < n; ++a)
+          for (long b = 0; b < n; ++b) {
+            O_sIab(s, I, a, b) = O_ab(a, b);
+            for (long k = 0; k < nk; ++k) {
+              Oc_skIab(s, k, I, a, b) = O_ab(a, b);
+              Ok_skIab(s, k, I, a, b) = O_ab(a, b) * (1.0 + 0.1 * k);
+            }
+            for (long t = 0; t < nts; ++t) {
+              O_tsIab(t, s, I, a, b) = O_ab(a, b) * double(t + 1);
+              for (long k = 0; k < nk; ++k) Oc_tskIab(t, s, k, I, a, b) = O_ab(a, b) * double(t + 1);
+            }
+          }
+
+    // a k-independent correction through the k-resolved overloads equals the local upfold
+    auto sA_skij = math::shm::make_shared_array<Array_view_4D_t>(*mpi, {ns, nk, nbnd, nbnd});
+    auto sB_skij = math::shm::make_shared_array<Array_view_4D_t>(*mpi, {ns, nk, nbnd, nbnd});
+    proj.upfold(sA_skij, O_sIab);
+    proj.upfold(sB_skij, Oc_skIab);
+    ARRAY_EQUAL(sA_skij.local(), sB_skij.local(), 1e-12);
+
+    auto sA_tskij = math::shm::make_shared_array<Array_view_5D_t>(*mpi, {nts, ns, nk, nbnd, nbnd});
+    auto sB_tskij = math::shm::make_shared_array<Array_view_5D_t>(*mpi, {nts, ns, nk, nbnd, nbnd});
+    proj.upfold(sA_tskij, O_tsIab);
+    proj.upfold(sB_tskij, Oc_tskIab);
+    ARRAY_EQUAL(sA_tskij.local(), sB_tskij.local(), 1e-12);
+
+    // downfolding inverts the k-resolved upfold on the local space
+    proj.upfold(sB_skij, Ok_skIab);
+    auto Ok_back = proj.downfold_k(sB_skij);
+    ARRAY_EQUAL(Ok_back, Ok_skIab, 1e-10);
+  }
+
   TEST_CASE("downfold_Gloc_to_h5", "[methods][embed]") {
     auto& mpi = utils::make_unit_test_mpi_context();
 

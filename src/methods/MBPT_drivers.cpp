@@ -849,7 +849,9 @@ void gw_downfold(eri_t &eri, ptree &pt) {
 
 void dmft_embed_with_projector_from_h5(std::shared_ptr<mf::MF> mf, ptree const& pt,
                 std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials,
-                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies) {
+                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies,
+                std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction,
+                std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction) {
   std::string err = std::string("dmft_embed - Incorrect input - ");
   auto prefix = io::get_value<std::string>(pt,"prefix",err+"prefix");
   auto outdir = io::get_value_with_default<std::string>(pt,"outdir","./");
@@ -870,6 +872,8 @@ void dmft_embed_with_projector_from_h5(std::shared_ptr<mf::MF> mf, ptree const& 
     local_hf_potentials.reset();
     local_selfenergies.reset();
   }
+  if (nonlocal_hf_correction or nonlocal_sigma_correction)
+    mb_state.set_nonlocal_corrections(std::move(nonlocal_hf_correction), std::move(nonlocal_sigma_correction));
 
   auto dyson = simple_dyson(mf.get(), &ft, mb_state.coqui_prefix,
                             io::get_value_with_default<double>(pt,"mu_tolerance", 1e-9),
@@ -886,7 +890,9 @@ void dmft_embed(std::shared_ptr<mf::MF> mf, ptree const& pt,
                 nda::array<long, 3> const& band_window,
                 nda::array<RealType, 2> const& kpts_crys,
                 std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials,
-                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies) {
+                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies,
+                std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction,
+                std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction) {
   std::string err = std::string("dmft_embed - Incorrect input - ");
   auto prefix = io::get_value<std::string>(pt,"prefix",err+"prefix");
   auto outdir = io::get_value_with_default<std::string>(pt,"outdir","./");
@@ -907,6 +913,8 @@ void dmft_embed(std::shared_ptr<mf::MF> mf, ptree const& pt,
     local_hf_potentials.reset();
     local_selfenergies.reset();
   }
+  if (nonlocal_hf_correction or nonlocal_sigma_correction)
+    mb_state.set_nonlocal_corrections(std::move(nonlocal_hf_correction), std::move(nonlocal_sigma_correction));
 
   auto dyson = simple_dyson(mf.get(), &ft, mb_state.coqui_prefix,
                             io::get_value_with_default<double>(pt,"mu_tolerance", 1e-9),

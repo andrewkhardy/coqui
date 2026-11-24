@@ -52,13 +52,23 @@ static auto const fun_0 = c2py::dispatcher_f_kw_t{c2py::cfun(
            nda::basic_array<std::complex<double>, 5, nda::C_layout, 'A',
                             nda::heap_basic<nda::mem::mallocator<
                                 nda::mem::AddressSpace::Host>>>>>
-           local_selfenergies) {
+           local_selfenergies,
+       std::optional<nda::basic_array<
+           std::complex<double>, 5, nda::C_layout, 'A',
+           nda::heap_basic<nda::mem::mallocator<nda::mem::AddressSpace::Host>>>>
+           nonlocal_hf_correction,
+       std::optional<nda::basic_array<
+           std::complex<double>, 6, nda::C_layout, 'A',
+           nda::heap_basic<nda::mem::mallocator<nda::mem::AddressSpace::Host>>>>
+           nonlocal_sigma_correction) {
       return coqui_py::dmft_embed(mf, embed_params, projector_ksIai,
                                   band_window, kpts_crys, local_hf_potentials,
-                                  local_selfenergies);
+                                  local_selfenergies, nonlocal_hf_correction,
+                                  nonlocal_sigma_correction);
     },
     "mf", "embed_params", "projector_ksIai", "band_window", "kpts_crys",
-    "local_hf_potentials", "local_selfenergies")};
+    "local_hf_potentials", "local_selfenergies", "nonlocal_hf_correction",
+    "nonlocal_sigma_correction")};
 
 // dmft_embed_with_projector_from_h5
 static auto const fun_1 = c2py::dispatcher_f_kw_t{c2py::cfun(
@@ -74,11 +84,21 @@ static auto const fun_1 = c2py::dispatcher_f_kw_t{c2py::cfun(
            nda::basic_array<std::complex<double>, 5, nda::C_layout, 'A',
                             nda::heap_basic<nda::mem::mallocator<
                                 nda::mem::AddressSpace::Host>>>>>
-           local_selfenergies) {
+           local_selfenergies,
+       std::optional<nda::basic_array<
+           std::complex<double>, 5, nda::C_layout, 'A',
+           nda::heap_basic<nda::mem::mallocator<nda::mem::AddressSpace::Host>>>>
+           nonlocal_hf_correction,
+       std::optional<nda::basic_array<
+           std::complex<double>, 6, nda::C_layout, 'A',
+           nda::heap_basic<nda::mem::mallocator<nda::mem::AddressSpace::Host>>>>
+           nonlocal_sigma_correction) {
       return coqui_py::dmft_embed_with_projector_from_h5(
-          mf, embed_params, local_hf_potentials, local_selfenergies);
+          mf, embed_params, local_hf_potentials, local_selfenergies,
+          nonlocal_hf_correction, nonlocal_sigma_correction);
     },
-    "mf", "embed_params", "local_hf_potentials", "local_selfenergies")};
+    "mf", "embed_params", "local_hf_potentials", "local_selfenergies",
+    "nonlocal_hf_correction", "nonlocal_sigma_correction")};
 
 // downfold_1e
 static auto const fun_2 = c2py::dispatcher_f_kw_t{c2py::cfun(

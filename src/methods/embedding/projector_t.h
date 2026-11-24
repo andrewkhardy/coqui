@@ -228,6 +228,8 @@ namespace methods {
     void upfold(sArray_t<Array_base_t> &O_tskij, const Oloc_t &Oloc_tsIab) const;
     template<nda::ArrayOfRank<5> Array_base_t, nda::ArrayOfRank<6> Ac_t>
     void upfold(sArray_t<Array_base_t> &O_tskij, const Ac_t &O_tskIab) const;
+    template<nda::ArrayOfRank<4> Array_base_t, nda::ArrayOfRank<5> Ac_t>
+    void upfold(sArray_t<Array_base_t> &O_skij, const Ac_t &O_skIab) const;
 
     template<nda::ArrayOfRank<5> Array_base_t>
     auto downfold_k_fbz(const sArray_t<Array_base_t> &O_tskij) const -> nda::array<ComplexType, 6>;

@@ -89,10 +89,13 @@ namespace coqui_py {
 
   void dmft_embed_with_projector_from_h5(const Mf &mf, const std::string &embed_params,
                   std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials,
-                  std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies) {
+                  std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies,
+                  std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction,
+                  std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction) {
     auto parser = InputParser(embed_params);
     methods::dmft_embed_with_projector_from_h5(mf.get_mf(), parser.get_root(), 
-                        local_hf_potentials, local_selfenergies);
+                        local_hf_potentials, local_selfenergies,
+                        nonlocal_hf_correction, nonlocal_sigma_correction);
   }
 
   void dmft_embed(const Mf &mf, const std::string &embed_params,
@@ -100,11 +103,14 @@ namespace coqui_py {
                   const nda::array<long, 3> &band_window,
                   const nda::array<RealType, 2> &kpts_crys,
                   std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials,
-                  std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies) {
+                  std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies,
+                  std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction,
+                  std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction) {
     auto parser = InputParser(embed_params);
     methods::dmft_embed(mf.get_mf(), parser.get_root(),
                         projector_ksIai, band_window, kpts_crys,
-                        local_hf_potentials, local_selfenergies);
+                        local_hf_potentials, local_selfenergies,
+                        nonlocal_hf_correction, nonlocal_sigma_correction);
   }
 
 

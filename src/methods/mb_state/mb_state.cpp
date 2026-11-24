@@ -154,6 +154,38 @@ namespace methods {
     return Sigma_imp_wsIab.has_value() and Sigma_dc_wsIab.has_value() and Vhf_imp_sIab.has_value() and Vhf_dc_sIab.has_value();
   }
 
+  void MBState::set_nonlocal_corrections(std::optional<nda::array<ComplexType, 5>> Vhf_skIab,
+                                         std::optional<nda::array<ComplexType, 6>> Sigma_wskIab) {
+    utils::check(proj_boson.has_value(),
+                 "MBState::set_nonlocal_corrections: proj_boson is not initialized.");
+    auto const& proj = proj_boson.value().proj_fermi();
+    auto *mf = proj.MF();
+    utils::check(mf->nkpts_ibz() == mf->nkpts(),
+                 "MBState::set_nonlocal_corrections: the mean field keeps {} irreducible k-points of {}. "
+                 "A k-resolved correction can break the symmetry that reduction assumes: "
+                 "run the mean field without k-point symmetry.", mf->nkpts_ibz(), mf->nkpts());
+    long ns = mf->nspin(), nk = mf->nkpts(), nI = proj.nImps(), n = proj.nImpOrbs();
+    if (Vhf_skIab) {
+      auto const& V = Vhf_skIab.value();
+      utils::check(V.shape(0) == ns and V.shape(1) == nk and V.shape(2) == nI and V.shape(3) == n and V.shape(4) == n,
+                   "MBState::set_nonlocal_corrections: Vhf_skIab has shape ({}, {}, {}, {}, {}), expected ({}, {}, {}, {}, {}).",
+                   V.shape(0), V.shape(1), V.shape(2), V.shape(3), V.shape(4), ns, nk, nI, n, n);
+      Vhf_nonlocal_skIab.emplace(std::move(Vhf_skIab.value()));
+    }
+    if (Sigma_wskIab) {
+      auto const& S = Sigma_wskIab.value();
+      utils::check(S.shape(0) == ft->nw_f() and S.shape(1) == ns and S.shape(2) == nk and S.shape(3) == nI and
+                   S.shape(4) == n and S.shape(5) == n,
+                   "MBState::set_nonlocal_corrections: Sigma_wskIab has shape ({}, {}, {}, {}, {}, {}), expected ({}, {}, {}, {}, {}, {}).",
+                   S.shape(0), S.shape(1), S.shape(2), S.shape(3), S.shape(4), S.shape(5), ft->nw_f(), ns, nk, nI, n, n);
+      Sigma_nonlocal_wskIab.emplace(std::move(Sigma_wskIab.value()));
+    }
+  }
+
+  bool MBState::has_nonlocal_corrections() const {
+    return Vhf_nonlocal_skIab.has_value() or Sigma_nonlocal_wskIab.has_value();
+  }
+
 
 
   /** Instantiation of public template **/

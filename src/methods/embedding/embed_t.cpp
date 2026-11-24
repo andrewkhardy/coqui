@@ -185,6 +185,13 @@ namespace methods {
       _context->comm.broadcast_n(mb_state.Vhf_dc_sIab.value().data(), mb_state.Vhf_dc_sIab.value().size(), 0);
       if (sigma_local_given)
         app_log(1, "Successfully found the local self-energy corrections in the checkpoint h5 {}.\n", filename);
+      else if (mb_state.has_nonlocal_corrections()) {
+        app_log(1, "No local self-energy corrections: embedding the k-resolved corrections only.\n");
+        mb_state.Sigma_imp_wsIab.value()() = 0.0;
+        mb_state.Sigma_dc_wsIab.value()() = 0.0;
+        mb_state.Vhf_imp_sIab.value()() = 0.0;
+        mb_state.Vhf_dc_sIab.value()() = 0.0;
+      }
     } else {
       sigma_local_given = true;
     }
@@ -194,6 +201,7 @@ namespace methods {
     // upfold and add corrections from active spaces
     if (!corr_only) add_Vhf_correction(mb_state);
     add_Sigma_dyn_correction(mb_state);
+    if (mb_state.has_nonlocal_corrections()) add_nonlocal_corrections(mb_state, corr_only);
 
     if (_context->node_comm.root()) {
       hermitize_in_tau(sVhf_skij.local(), "Fock matrix");
@@ -276,6 +284,8 @@ namespace methods {
       _Timer.add(v);
     }
 
+    utils::check(!mb_state.has_nonlocal_corrections(),
+                 "embed_t::dmft_embed_qp_impl: k-resolved corrections are not implemented with qp_approx_mbpt.");
     _Timer.start("EMBED_TOTAL");
     std::string filename = mb_state.coqui_prefix + ".mbpt.h5";
     auto ft = *mb_state.ft;
@@ -502,6 +512,35 @@ namespace methods {
     proj.upfold(sSigma_correction_upfold, Sigma_imp_tsIab);
     if (sSigma_tskij.node_comm()->root()) sSigma_tskij.local() += sSigma_correction_upfold.local();
     sSigma_tskij.communicator()->barrier();
+  }
+
+  void embed_t::add_nonlocal_corrections(MBState &mb_state, bool corr_only) {
+
+    auto& proj = mb_state.proj_boson.value().proj_fermi();
+
+    if (mb_state.Vhf_nonlocal_skIab.has_value() and !corr_only) {
+      auto& sVhf_skij = mb_state.sF_skij.value();
+      auto sVhf_upfold = sVhf_skij;
+      sVhf_upfold.set_zero();
+      proj.upfold(sVhf_upfold, mb_state.Vhf_nonlocal_skIab.value());
+      if (sVhf_skij.node_comm()->root()) sVhf_skij.local() += sVhf_upfold.local();
+      sVhf_skij.communicator()->barrier();
+    }
+
+    if (mb_state.Sigma_nonlocal_wskIab.has_value()) {
+      auto& sSigma_tskij = mb_state.sSigma_tskij.value();
+      auto& Sigma_wskIab = mb_state.Sigma_nonlocal_wskIab.value();
+      nda::array<ComplexType, 6> Sigma_tskIab(mb_state.ft->nt_f(), Sigma_wskIab.shape(1), Sigma_wskIab.shape(2),
+                                              Sigma_wskIab.shape(3), Sigma_wskIab.shape(4), Sigma_wskIab.shape(5));
+      mb_state.ft->w_to_tau(Sigma_wskIab, Sigma_tskIab, imag_axes_ft::fermion);
+      mb_state.ft->check_leakage(Sigma_tskIab, imag_axes_ft::fermion, sSigma_tskij.communicator(),
+                                 "k-resolved self-energy correction");
+      auto sSigma_upfold = sSigma_tskij;
+      sSigma_upfold.set_zero();
+      proj.upfold(sSigma_upfold, Sigma_tskIab);
+      if (sSigma_tskij.node_comm()->root()) sSigma_tskij.local() += sSigma_upfold.local();
+      sSigma_tskij.communicator()->barrier();
+    }
   }
 
   template<nda::ArrayOfRank<4> Array_base_t>

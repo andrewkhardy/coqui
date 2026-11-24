@@ -181,6 +181,54 @@ namespace methods {
     }
   }
 
+  template<nda::ArrayOfRank<4> Array_base_t, nda::ArrayOfRank<5> Ac_t>
+  void projector_t::upfold(sArray_t<Array_base_t> &O_skij, const Ac_t &O_skIab) const {
+
+    utils::check(O_skij.shape()[0] == O_skIab.shape(0) and
+                 O_skij.shape()[0] == _C_skIai.shape(0), "embed_t::upfold: ns mismatches.{}, {}, {}",
+                 O_skij.shape()[0], O_skIab.shape(0), _C_skIai.shape(0));
+    utils::check(O_skij.shape()[1] == O_skIab.shape(1), "embed_t::upfold: nkpts mismatches. {}, {}",
+                 O_skij.shape()[1], O_skIab.shape(1));
+    utils::check(O_skIab.shape(2) == _nImps, "embed_t::upfold: nImps mismatches. {}, {}", O_skIab.shape(2), _nImps);
+    utils::check(O_skIab.shape(3) == _nImpOrbs and O_skIab.shape(4) == _nImpOrbs,
+                 "embed_t::upfold: nImpOrbs mismatches. {}, {}, {}", O_skIab.shape(3), O_skIab.shape(4), _nImpOrbs);
+
+    O_skij.set_zero();
+    auto [ns, nkpts, nbnd, nbnd_b] = O_skij.shape();
+
+    nda::array<ComplexType, 2> buffer_ib(_nOrbs_W, _nImpOrbs);
+
+    auto O_buffer = sArray_t<Array_base_t>(
+        O_skij.communicator(), O_skij.internode_comm(), O_skij.node_comm(),
+        {ns, nkpts, _nOrbs_W, _nOrbs_W});
+
+    auto O_buf = O_buffer.local();
+    int rank = O_buffer.communicator()->rank();
+    int size = O_buffer.communicator()->size();
+    for (long imp = 0; imp < _nImps; ++imp) {
+      O_buffer.set_zero();
+      O_buffer.win().fence();
+      for (long sk = rank; sk < ns * nkpts; sk += size) {
+        long is = sk / nkpts;
+        long ik = sk % nkpts;
+
+        nda::blas::gemm(ComplexType(1.0), nda::dagger(_C_skIai(is, ik, imp, nda::ellipsis{})),
+                        O_skIab(is, ik, imp, nda::ellipsis{}),
+                        ComplexType(0.0), buffer_ib);
+
+        nda::blas::gemm(buffer_ib, _C_skIai(is, ik, imp, nda::ellipsis{}), O_buf(is, ik, nda::ellipsis{}));
+      }
+      O_buffer.win().fence();
+      O_buffer.all_reduce();
+
+      O_skij.win().fence();
+      if (O_skij.node_comm()->root()) {
+        O_skij.local()(nda::range::all, nda::range::all, _W_rng[imp], _W_rng[imp]) += O_buf;
+      }
+      O_skij.win().fence();
+    }
+  }
+
   template<typename comm_t>
   auto projector_t::downfold_k(const nda::MemoryArrayOfRank<3> auto &O_ski, comm_t comm) const
   -> nda::array<ComplexType, 5> {
@@ -497,6 +545,7 @@ namespace methods {
   template void projector_t::upfold(sArray_t<nda::array_view<ComplexType, 4>>&, const nda::array<ComplexType, 4>&) const;
   template void projector_t::upfold(sArray_t<nda::array_view<ComplexType, 5>>&, const nda::array<ComplexType, 5>&) const;
   template void projector_t::upfold(sArray_t<nda::array_view<ComplexType, 5>>&, const nda::array<ComplexType, 6>&) const;
+  template void projector_t::upfold(sArray_t<nda::array_view<ComplexType, 4>>&, const nda::array<ComplexType, 5>&) const;
 
   template nda::array<ComplexType, 6> projector_t::downfold_k_fbz(const sArray_t<nda::array_view<ComplexType, 5>>&) const;
 

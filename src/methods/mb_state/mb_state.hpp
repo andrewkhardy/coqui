@@ -112,6 +112,9 @@ public:
   void set_local_hf_potentials(std::map<std::string, nda::array<ComplexType, 4>> local_hf_potentials);
   void set_local_selfenergies(std::map<std::string, nda::array<ComplexType, 5>> local_selfenergies);
   bool has_local_selfenergies();
+  void set_nonlocal_corrections(std::optional<nda::array<ComplexType, 5>> Vhf_skIab,
+                                std::optional<nda::array<ComplexType, 6>> Sigma_wskIab);
+  bool has_nonlocal_corrections() const;
 
 public:
   std::shared_ptr<mpi_context_t> mpi;
@@ -168,6 +171,10 @@ public:
   std::optional<nda::array<ComplexType, 5> > Sigma_dc_wsIab;
   // Static part of the double-counting self-energy
   std::optional<nda::array<ComplexType, 4> > Vhf_dc_sIab;
+  // k-resolved corrections in the local basis, already net of their double counting
+  // (self-energies of a method solved on the whole lattice of the local space)
+  std::optional<nda::array<ComplexType, 6> > Sigma_nonlocal_wskIab;
+  std::optional<nda::array<ComplexType, 5> > Vhf_nonlocal_skIab;
   // Impurity polarizability
   std::optional<sArray_t<nda::array_view<ComplexType, 5> > > sPi_imp_wabcd;
   // Double-counting polarizability

@@ -170,14 +170,18 @@ void gw_downfold(eri_t &eri, ptree &pt);
  */
 void dmft_embed_with_projector_from_h5(std::shared_ptr<mf::MF> mf, ptree const& pt,
                 std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials=std::nullopt,
-                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies=std::nullopt);
+                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies=std::nullopt,
+                std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction=std::nullopt,
+                std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction=std::nullopt);
 
 void dmft_embed(std::shared_ptr<mf::MF> mf, ptree const& pt,
                 nda::array<ComplexType, 5> const& projector_ksIai,
                 nda::array<long, 3> const& band_window,
                 nda::array<RealType, 2> const& kpts_crys,
                 std::optional<std::map<std::string, nda::array<ComplexType, 4> > > local_hf_potentials,
-                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies);
+                std::optional<std::map<std::string, nda::array<ComplexType, 5> > > local_selfenergies,
+                std::optional<nda::array<ComplexType, 5> > nonlocal_hf_correction=std::nullopt,
+                std::optional<nda::array<ComplexType, 6> > nonlocal_sigma_correction=std::nullopt);
 
 }
 #endif
