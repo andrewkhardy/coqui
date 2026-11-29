@@ -310,7 +310,9 @@ class CtintSolver(ImpuritySolver):
     lib_dev = max(float(np.abs(gl[0] - g[i0]).max() / np.abs(g[i0]).max()) for gl, g in zip(G_lib, G))
     app_log(2, f"ctint: G from the DLR fit of M(tau) (w_max {w_max:g}, eps {self.m_fit_eps:g});\n"
                f"  the library's G (fit at dlr_eps {problem.dlr_eps:g}) differs by {lib_dev:.2e} at iw_0")
-    G = cu.average_blocks(G, groups)
+    # the elements ab and ba of a matrix-valued block carry independent Monte Carlo noise: G and the
+    # equal-time M_hartree are made Hermitian, and Sigma_dyn below inherits it from them and G0s
+    G = cu.average_blocks([cu.hermitize_matsubara(g, wn_f) for g in G], groups)
     # Sigma = shift + M (1 + G0s M)^-1 with the static alpha shift = G0^-1 - G0s^-1, and the fitted
     # M(iw) decays to the equal-time M_hartree, so the constant of the Monte Carlo Sigma is
     # shift + M_hartree exactly. The dynamic part is formed as G0s^-1 - G^-1 - M_hartree: forming
@@ -318,9 +320,9 @@ class CtintSolver(ImpuritySolver):
     # the shift) and the Monte Carlo error of M_hartree in it, as a constant no decaying basis can
     # represent. The static part reported is the Hartree-Fock one, the less noisy estimator.
     g0s = cu.eval_on_points(S.G0_shift_iw, wn_f, "Fermion", beta)
-    m_hartree = cu.average_blocks([np.asarray(S.M_hartree[b], dtype=complex) for b in range(len(gf_struct))],
-                                  groups)
-    sigma_dyn = cu.average_blocks([np.linalg.inv(a) - np.linalg.inv(g) - m_hartree[b]
+    m_hartree = [np.asarray(S.M_hartree[b], dtype=complex) for b in range(len(gf_struct))]
+    m_hartree = cu.average_blocks([0.5 * (m + m.conj().T) for m in m_hartree], groups)
+    sigma_dyn = cu.average_blocks([cu.hermitize_matsubara(np.linalg.inv(a) - np.linalg.inv(g) - m_hartree[b], wn_f)
                                    for b, (a, g) in enumerate(zip(g0s, G))], groups)
     g0_iw0 = cu.eval_on_points(S.G0_iw, wn_f[i0:i0 + 1], "Fermion", beta)
     shift = cu.average_blocks([np.linalg.inv(a[0]) - np.linalg.inv(b[i0]) for a, b in zip(g0_iw0, g0s)], groups)

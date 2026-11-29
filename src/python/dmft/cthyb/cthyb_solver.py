@@ -366,8 +366,10 @@ class CthybSolver(ImpuritySolver):
       g.data[:] -= sigma_infty[b][None]
     G = postproc.eval_uniform_then_dlr(G_iw, wn_f, "Fermion", beta, problem.dlr_wmax, problem.dlr_eps)
     sigma_dyn = postproc.eval_uniform_then_dlr(Sigma_dyn_iw, wn_f, "Fermion", beta, problem.dlr_wmax, problem.dlr_eps)
-    G = postproc.average_blocks(G, groups)
-    sigma_dyn = postproc.average_blocks(sigma_dyn, groups)
+    # G is Hermitian on the uniform mesh (g_iw_from_g_tau) and Sigma with it; the points read off
+    # the DLR extrapolation beyond that mesh are so only to its accuracy (1e-8 relative measured)
+    G = postproc.average_blocks([postproc.hermitize_matsubara(g, wn_f) for g in G], groups)
+    sigma_dyn = postproc.average_blocks([postproc.hermitize_matsubara(s, wn_f) for s in sigma_dyn], groups)
     solver_data = {"G_tau": S.G_tau, "Sigma_iw": Sigma_iw,
                    "density_matrix": [np.asarray(m) for m in S.density_matrix],
                    "rho_blocks": rho}                       # <c+_a' c_a> per block, as Sigma_infty used it

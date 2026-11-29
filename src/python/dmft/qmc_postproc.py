@@ -239,6 +239,34 @@ def eval_uniform_then_dlr(g, n, stat, beta, w_max, eps):
   return out
 
 
+def hermitize_matsubara(g, n_f):
+  """
+  Impose ``g_ab(iw) = conj(g_ba(-iw))`` on a matrix-valued Matsubara function.
+
+  The exact Green's function and self-energy obey it; a Monte Carlo estimate of a matrix-valued
+  block need not (the elements ``ab`` and ``ba`` carry independent noise), nor does a DLR
+  extrapolation of one beyond its mesh, to rounding. The violation would pass into the next
+  fermionic Weiss field of a self-consistent loop, and ``triqs_ctint`` rejects a Weiss field
+  that is not Hermitian.
+
+  Parameters
+  ----------
+  g : np.ndarray (len(n_f), d, d), complex
+  n_f : array of int
+      The Matsubara integers of the first axis; the mesh must contain ``-n`` for every ``n``.
+
+  Returns
+  -------
+  np.ndarray (len(n_f), d, d), complex
+  """
+  n_f = np.asarray(n_f, dtype=np.int64)
+  index = {int(n): i for i, n in enumerate(n_f)}
+  if any(-int(n) not in index for n in n_f):
+    raise ValueError("qmc_postproc::hermitize_matsubara: the Matsubara mesh is not symmetric about zero")
+  mirror = np.array([index[-int(n)] for n in n_f])
+  return 0.5 * (g + np.conj(np.swapaxes(g[mirror], 1, 2)))
+
+
 # ---------------------------------------------------------------- degenerate groups
 
 def average_blocks(arrays, groups):

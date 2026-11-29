@@ -27,6 +27,7 @@ from triqs.gfs import Gf, fit_gf_dlr
 from coqui.dmft.qmc_postproc import (color_table, block_offsets, color_groups, seed_for_rank,      # noqa: F401
                                      redirect_solver_output, eval_on_points, static_color_matrix,
                                      color_matrix_at_points, d0_tau_colors, average_blocks,
+                                     hermitize_matsubara,
                                      average_color_matrix, sigma_infty_hf, connected_by_plateau,
                                      fit_tau_correlator, pi_w_from_chi)
 

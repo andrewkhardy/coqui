@@ -54,8 +54,11 @@ def test_ctint_offdiag_delta():
        and Sigma_infty of the up block within _TOL of the ED colour matrices (see the header:
        G_01, Sigma_dyn_01 and Sigma_infty_01 are the off-diagonal checks, a transposed or dropped
        element would miss by their full size, 0.09, 0.007 and 0.023); the down block equal to the
-       up block (degenerate_blk); G_10 and G_01, measured independently, equal within 1e-3 (the
-       Hamiltonian is real, so they agree to the Monte Carlo noise, 3e-5 measured);
+       up block (degenerate_blk); G and Sigma_dyn obey X_ab(iw) = conj(X_ba(-iw)) at every
+       frequency to 1e-12 (the elements ab and ba are measured independently and differ by the
+       Monte Carlo noise, 3e-5 on G_01, unless the solver makes its result Hermitian; the next
+       fermionic Weiss field of a self-consistent loop is built from them and triqs_ctint rejects
+       one that is not Hermitian);
        W and Pi at iv0 and iv1 within _TOL of ED (Pi carries the plateau bias of the connected
        correlator).
   """
@@ -78,7 +81,9 @@ def test_ctint_offdiag_delta():
   g = result.G_iw_data[0][i0]
   assert abs(abs(g[0, 0]) - abs(g_ex[0, 0])) / abs(g_ex[0, 0]) < _TOL["g00_rel"]
   assert abs(g[0, 1] - g_ex[0, 1]) < _TOL["g01"]
-  assert abs(g[1, 0] - g[0, 1]) < 1e-3
+  mirror = np.array([int(np.flatnonzero(ref["wn_f"] == -n)[0]) for n in ref["wn_f"]])
+  for data in (result.G_iw_data[0], result.Sigma_iw_data[0]):
+    assert np.abs(data - np.conj(np.swapaxes(data[mirror], 1, 2))).max() < 1e-12
   sigma = result.Sigma_iw_data[0][i0]
   assert abs(sigma[0, 0] - sigma_ex[0, 0]) < _TOL["sigma00"]
   assert abs(sigma[0, 1] - sigma_ex[0, 1]) < _TOL["sigma01"]
