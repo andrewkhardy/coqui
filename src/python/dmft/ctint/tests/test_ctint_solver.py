@@ -61,8 +61,10 @@ def test_ctint_solver_solve(dimer):
        Sigma_infty and W through the retarded channel), the sign of u (the alpha direction of the
        D0 vertices: a wrong one gives a sign far below 1) and the Hartree-Fock Sigma_infty with
        the polaron shift. The two spin blocks are equal
-       (averaged over the degenerate group). Diagnostics carry average_sign, average_order and
-       max_cond; solver_data the four library objects.
+       (averaged over the degenerate group). Diagnostics carry average_sign, average_order,
+       max_cond and sigma_infty_mismatch (alpha shift + M_hartree against the Hartree-Fock
+       Sigma_infty, within _TOL["sigma_infty"]: a wrong static part of either shows here);
+       solver_data the four library objects.
     2. Occupations-only solve: no Sigma, Pi None; density within _TOL["density"] of case 1's;
        diagnostics carry average_sign.
     3. A gf_struct with blocks of unequal size is rejected by solve with ValueError naming
@@ -91,7 +93,10 @@ def test_ctint_solver_solve(dimer):
     got = getattr(result, key)[0][:, 0, 0]
     assert abs(got[0] - exact[0]) / abs(exact[0]) < tol, key
     assert abs(got[1] - exact[1]) / abs(exact[1]) < tol, key
-  assert {"average_sign", "average_order", "max_cond"} <= set(result.diagnostics)
+  assert {"average_sign", "average_order", "max_cond", "sigma_infty_mismatch"} <= set(result.diagnostics)
+  # the constant of the Monte Carlo Sigma against the Hartree-Fock one: both are estimates of the
+  # same number, so they agree within the Monte Carlo error (4e-5 at most over the seeds 11-13)
+  assert result.diagnostics["sigma_infty_mismatch"] < _TOL["sigma_infty"]
   assert abs(result.diagnostics["average_sign"]) > 0.5
   assert set(result.solver_data) == {"M_tau", "G_iw", "density", "chiAB_tau"}
 

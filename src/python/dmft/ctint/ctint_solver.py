@@ -226,7 +226,9 @@ class CtintSolver(ImpuritySolver):
        occupations are checked against the brackets (``alpha_bracket_check``), warning on failure.
     4. Production: the backend's post-processing (``ctint_utils``): occupations from the density
        matrices; Hartree-Fock ``Sigma_infty`` with the D(0) Hartree term; G from the own DLR fit of
-       ``M(tau)`` at the IAFT points, averaged over the degenerate blocks; ``Sigma = G0^-1 - G^-1``;
+       ``M(tau)`` at the IAFT points, averaged over the degenerate blocks; the dynamic self-energy
+       ``G0s^-1 - G^-1 - M_hartree`` (``G0s`` the alpha-shifted ``G0``), i.e. ``G0^-1 - G^-1`` without
+       its Monte Carlo constant, which is compared with ``Sigma_infty`` (``sigma_infty_mismatch``);
        chi from ``chiAB`` (plateau-connected, capped DLR fit) to Pi and W.
     5. Assemble the ``ImpurityResult``.
 
@@ -309,9 +311,23 @@ class CtintSolver(ImpuritySolver):
     app_log(2, f"ctint: G from the DLR fit of M(tau) (w_max {w_max:g}, eps {self.m_fit_eps:g});\n"
                f"  the library's G (fit at dlr_eps {problem.dlr_eps:g}) differs by {lib_dev:.2e} at iw_0")
     G = cu.average_blocks(G, groups)
-    g0 = cu.eval_on_points(S.G0_iw, wn_f, "Fermion", beta)
-    sigma_full = [np.linalg.inv(a) - np.linalg.inv(b) for a, b in zip(g0, G)]
-    sigma_dyn = cu.average_blocks([s - sigma_infty[b] for b, s in enumerate(sigma_full)], groups)
+    # Sigma = shift + M (1 + G0s M)^-1 with the static alpha shift = G0^-1 - G0s^-1, and the fitted
+    # M(iw) decays to the equal-time M_hartree, so the constant of the Monte Carlo Sigma is
+    # shift + M_hartree exactly. The dynamic part is formed as G0s^-1 - G^-1 - M_hartree: forming
+    # G0^-1 - G^-1 would leave the DLR error of G0 against G0s (a spurious frequency dependence of
+    # the shift) and the Monte Carlo error of M_hartree in it, as a constant no decaying basis can
+    # represent. The static part reported is the Hartree-Fock one, the less noisy estimator.
+    g0s = cu.eval_on_points(S.G0_shift_iw, wn_f, "Fermion", beta)
+    m_hartree = cu.average_blocks([np.asarray(S.M_hartree[b], dtype=complex) for b in range(len(gf_struct))],
+                                  groups)
+    sigma_dyn = cu.average_blocks([np.linalg.inv(a) - np.linalg.inv(g) - m_hartree[b]
+                                   for b, (a, g) in enumerate(zip(g0s, G))], groups)
+    g0_iw0 = cu.eval_on_points(S.G0_iw, wn_f[i0:i0 + 1], "Fermion", beta)
+    shift = cu.average_blocks([np.linalg.inv(a[0]) - np.linalg.inv(b[i0]) for a, b in zip(g0_iw0, g0s)], groups)
+    infty_dev = max(float(np.abs(shift[b] + m_hartree[b] - sigma_infty[b]).max()) for b in range(len(gf_struct)))
+    diagnostics["sigma_infty_mismatch"] = infty_dev
+    app_log(2, f"ctint: the constant of the Monte Carlo Sigma (alpha shift + M_hartree) differs from the\n"
+               f"  Hartree-Fock Sigma_infty by {infty_dev:.2e} Ha at most; Sigma_dyn excludes it")
     # chi from chiAB(tau): connected by the plateau, DLR-fitted within what the grid resolves
     chi_tau = S.chiAB_tau.copy()
     conn, _ = cu.connected_by_plateau(np.asarray(S.chiAB_tau.data).real, beta)

@@ -83,8 +83,11 @@ def test_impurity_result(iaft):
     Setup: the problem of test_impurity_problem; arrays of the right shapes.
 
     Cases:
-      1. Production result: solver_agnostic_results() has the five arrays, occupations, density and the
-         diagnostics, and validate(problem) passes; occupations_only is False.
+      1. Production result: solver_agnostic_results() has the five arrays, occupations and density
+         and nothing else (the keys every backend returns); solver_native_output() is solver_data and
+         the diagnostics in one dict without the None-valued entries (h5 cannot store them), and
+         raises ValueError for a name used by both;
+         validate(problem) passes; occupations_only is False.
       2. Density-only result (no Sigma): occupations_only is True; solver_agnostic_results() raises ValueError.
       3. Pi_iw_data without W_iw_data raises ValueError.
       4. A Sigma_iw_data block with the wrong mesh length fails validate(problem) with ValueError.
@@ -103,11 +106,16 @@ def test_impurity_result(iaft):
         Sigma_iw_data=[np.zeros((nw_f, 1, 1), complex)] * 2,
         G_iw_data=[np.zeros((nw_f, 1, 1), complex)] * 2,
         Pi_iw_data=[np.zeros((nw_b_pos, 1, 1))], W_iw_data=[np.zeros((nw_b_pos, 1, 1))],
-        diagnostics={"average_sign": 1.0})
+        diagnostics={"average_sign": 1.0, "warmup_trace": None},
+        solver_data={"M_tau": np.ones(2)})
     full.validate(problem)
     flat = full.solver_agnostic_results()
     assert set(flat) == {"orbital_occupations", "density", "Sigma_infty", "Sigma_iw_data",
-                         "G_iw_data", "Pi_iw_data", "W_iw_data", "average_sign"}
+                         "G_iw_data", "Pi_iw_data", "W_iw_data"}
+    assert set(full.solver_native_output()) == {"M_tau", "average_sign"}
+    with pytest.raises(ValueError, match="average_sign"):
+        ImpurityResult(orbital_occupations=occ, density=1.0, diagnostics={"average_sign": 1.0},
+                       solver_data={"average_sign": 2.0}).solver_native_output()
     assert full.occupations_only is False
     dens = ImpurityResult(orbital_occupations=occ, density=1.0)
     assert dens.occupations_only is True

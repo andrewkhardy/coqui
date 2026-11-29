@@ -483,7 +483,7 @@ def _edmft_loop(mf, h_int, proj_info, dmft_state, dmft_chkpt_h5, coqui_chkpt_h5,
             Res.update(result.solver_agnostic_results())
             Res['mu_imp'] = problem.mu_shift
             # Backend-specific data goes here
-            dmft_state.solver_data[imp_index] = result.solver_data
+            dmft_state.solver_data[imp_index] = result.solver_native_output()
             # Causal projection
             coqui_dmft.fit_impurity_results_boson(
                 Res, dmft_state.iaft, imp_params.get("causal_projection"))
@@ -826,9 +826,11 @@ def solve_impurities_from_chkpt(coqui_mpi, *, dmft_iteration=-1, imp_indices=Non
     Returns
     -------
     list[dict]
-        List of impurity solver result dictionaries, one per processed impurity,
-        containing TRIQS solver outputs together with raw-data conversions such
-        as ``Sigma_iw_data``, ``Pi_iw_data``, and ``W_iw_data``.
+        One dict per processed impurity: the solver-agnostic results (``Sigma_infty``,
+        ``Sigma_iw_data``, ``G_iw_data``, ``Pi_iw_data``, ``W_iw_data``, occupations, density),
+        ``gf_struct``, ``mu_imp`` and the backend's diagnostics (``average_sign``, ...). With
+        ``save_results=True`` the checkpoint keeps the first group under ``results/`` and the
+        diagnostics, with the backend-native objects, under ``solver_native_output/``.
     """
 
     # only the edmft stage is used; niter is irrelevant to a re-solve
@@ -914,7 +916,7 @@ def solve_impurities_from_chkpt(coqui_mpi, *, dmft_iteration=-1, imp_indices=Non
             Res, iaft, imp_params.get("causal_projection"))
 
         impurity_results.append(Res)
-        solver_data.append(result.solver_data)
+        solver_data.append(result.solver_native_output())
 
         if save_results:
             # the lists hold only the selected impurities: entry pos goes to impurity_{imp_index}
@@ -922,5 +924,7 @@ def solve_impurities_from_chkpt(coqui_mpi, *, dmft_iteration=-1, imp_indices=Non
                 impurity_results, dmft_chkpt_h5, iteration=dmft_iteration, impurity_index=pos,
                 chkpt_impurity_index=imp_index, solver_data=solver_data
             )
+        # after the save: results/ holds the solver-agnostic keys only
+        Res.update(result.diagnostics)
 
     return impurity_results

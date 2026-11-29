@@ -89,7 +89,7 @@ def save_impurity_results(impurity_results, dmft_chkpt, iteration=-1, impurity_i
         is ``impurity_index`` itself.
     solver_data : list of dict, optional
         Backend-native objects, one entry per impurity like ``impurity_results``, written to
-        ``impurity_{i}/solver_results`` (an empty entry removes the group, ``None`` skips it).
+        ``impurity_{i}/solver_native_output`` (an empty entry removes the group, ``None`` skips it).
     mark_final_iter : bool, optional
         Also set the restart marker ``dmft/final_iter`` to the written iteration. Only the
         GW+EDMFT loop (``DMFTState``) passes ``True``; a tool rewriting a stored iteration,
@@ -189,7 +189,7 @@ class DMFTState(object):
             'Sigma_iw_dc_data': None,
             'Pi_iw_dc_data': None
         } for imp in range(self.embedding['1e'].n_impurities) ]
-        # backend-native objects of the last solve, written to solver_results/ (never loaded back)
+        # backend-native objects of the last solve, written to solver_native_output/ (never loaded back)
         self.solver_data = [ {} for _ in range(self.embedding['1e'].n_impurities) ]
 
         #if verbal:
@@ -297,7 +297,7 @@ class DMFTState(object):
     def save_impurity_results(self, dmft_chkpt, impurity_index):
         """
         Write ``impurity_results[impurity_index]`` to ``.../impurity_{i}/results`` and
-        ``solver_data[impurity_index]`` to ``.../impurity_{i}/solver_results`` of
+        ``solver_data[impurity_index]`` to ``.../impurity_{i}/solver_native_output`` of
         ``dmft/iter{iteration}`` of ``dmft_chkpt``. 
         """
         save_impurity_results(

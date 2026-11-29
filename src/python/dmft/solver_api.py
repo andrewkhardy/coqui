@@ -223,10 +223,11 @@ class ImpurityResult:
       Impurity screened interaction without the bare interaction; given together with
       ``Pi_iw_data``.
   diagnostics : dict
-      Small h5-writable values (average sign, perturbation order, restart flags, ...), written
-      flat into the checkpoint's ``results/`` next to the arrays.
+      Small h5-writable values (average sign, perturbation order, restart flags, ...). Their
+      names differ between backends, so they are written to ``impurity_{i}/solver_native_output/``,
+      the group every solve replaces as a whole, never to ``results/``.
   solver_data : dict
-      Backend-native objects of this solve, written to ``impurity_{i}/solver_results/``.
+      Backend-native objects of this solve, written to ``impurity_{i}/solver_native_output/``.
   """
   orbital_occupations: dict
   density: float
@@ -292,8 +293,9 @@ class ImpurityResult:
     The backend-independent results the GW+EDMFT loop needs to proceed, as one flat dict:
     occupations, density, the self-energy, Green's function, polarization and screened interaction
     (``Sigma_infty``, ``Sigma_iw_data``, ``G_iw_data``, ``Pi_iw_data``, ``W_iw_data``; ``None``
-    where the backend returned nothing, so that the absence is explicit), and the diagnostics.
-    ``solver_data`` is not included.
+    where the backend returned nothing, so that the absence is explicit). Every backend returns
+    the same keys, so writing them key by key into ``results/`` leaves nothing of an earlier
+    solve behind. ``diagnostics`` and ``solver_data`` are not included (see ``solver_native_output``).
 
     Raises
     ------
@@ -306,8 +308,24 @@ class ImpurityResult:
     out = {"orbital_occupations": self.orbital_occupations, "density": float(self.density)}
     for key in ("Sigma_infty", "Sigma_iw_data", "G_iw_data", "Pi_iw_data", "W_iw_data"):
       out[key] = getattr(self, key)
-    out.update(self.diagnostics)
     return out
+
+  def solver_native_output(self):
+    """
+    What is specific to the backend, as one flat dict for ``impurity_{i}/solver_native_output/``:
+    ``solver_data`` and ``diagnostics``, without the entries whose value is None.
+
+    Raises
+    ------
+    ValueError
+        A name used by both.
+    """
+    shared = sorted(set(self.solver_data) & set(self.diagnostics))
+    if shared:
+      raise ValueError(f"solver_api::ImpurityResult.solver_native_output: {shared} are in both "
+                       f"solver_data and diagnostics")
+    out = {**self.solver_data, **self.diagnostics}
+    return {key: value for key, value in out.items() if value is not None}     # h5 cannot store None
 
 
 class ImpuritySolver:

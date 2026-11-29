@@ -9,7 +9,7 @@ compare solvers on one and the same problem, to re-solve an iteration with more 
 try different solver settings. 
 
 With save_results=True the new solution is written into the checkpoint, into the same iteration
-(dmft/iter{N}/impurity_{I}/{results,solver_results}), replacing the stored one; work on a copy of the
+(dmft/iter{N}/impurity_{I}/{results,solver_native_output}), replacing the stored one; work on a copy of the
 checkpoint to keep the original run intact, as done here.
 
     mpirun -n N python 05_solve_impurity_from_chkpt.py
