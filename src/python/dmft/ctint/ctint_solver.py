@@ -88,11 +88,15 @@ def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_centers, al
   if not np.array_equal(_mesh_indices(S.D0_iw[name0, name0].mesh), _mesh_indices(inputs.mesh_b)):
     raise RuntimeError("ctint_solver::_solve_ctint: triqs_ctint's bosonic DLR mesh differs from the "
                        "one the inputs were built on")
-  # G0 = (iw - h0 - Delta)^-1, a full matrix per block at every DLR node
-  iw = 1j * (2 * _mesh_indices(inputs.mesh_f) + 1) * np.pi / beta
+  # G0 = (iw - h0 - Delta)^-1, a full matrix per block at every DLR node. triqs_ctint rejects a G0
+  # that violates G0_ab(iw) = conj(G0_ba(-iw)) by more than 1e-12, and the inversion amplifies the
+  # round-off asymmetry of h0 and Delta by |G0|^2, so the relation is imposed on G0 itself.
+  wn_f = 2 * _mesh_indices(inputs.mesh_f) + 1
+  iw = 1j * wn_f * np.pi / beta
   for (name, size), h0 in zip(gf_struct, inputs.h0_blocks):
     delta = np.asarray(inputs.delta_iw[name].data)
-    S.G0_iw[name].data[:] = np.linalg.inv(iw[:, None, None] * np.eye(size) - np.asarray(h0)[None] - delta)
+    g0 = np.linalg.inv(iw[:, None, None] * np.eye(size) - np.asarray(h0)[None] - delta)
+    S.G0_iw[name].data[:] = cu.hermitize_matsubara(g0, wn_f)
   # D0 = D/2
   for name1, _ in gf_struct:
     for name2, _ in gf_struct:

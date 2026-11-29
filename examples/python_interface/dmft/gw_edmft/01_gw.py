@@ -1,6 +1,3 @@
-import numpy as np
-import tomllib
-
 from mpi4py import MPI
 import coqui
 

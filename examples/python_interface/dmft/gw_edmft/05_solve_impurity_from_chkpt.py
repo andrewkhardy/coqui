@@ -34,24 +34,24 @@ coqui_mpi.barrier()
 params = {
     "edmft": {
         "chkpt_h5": chkpt_h5,
-        # "iaft": {"wmax": 5, "eps": 1e-10},   # DLR mesh of the impurity problem (default: the stored one)
+        "iaft": {"wmax": 5, "eps": 1e-10},     # DLR mesh of the impurity problem, as in the run
 
-        # one block per impurity, as in the GW+EDMFT scripts; here the solver is CT-HYB with the
-        # Kanamori interaction, on the problem that CT-SEG solved with the density-density one
+        # one block per impurity, as in the GW+EDMFT scripts; here the solver is CT-HYB, on the
+        # problem that CT-SEG solved (the solver block of 03_gw_edmft_cthyb.py)
         "impurity": [{
             "degenerate_blk": [[0, 1, 2, 3, 4, 5]],
-            "chemical_potential": {"tolerance": 0.1},
+            "chemical_potential": {"tolerance": 0.1},   # search tolerance, in electrons
             "solver": {
                 "type": "cthyb",
-                "h_int": "kanamori",
-                "n_cycles": 2000000,           # total over all MPI ranks
-                "n_warmup_cycles": 6000,
-                "length_cycle": 60,
+                "h_int": "density",
+                "n_cycles": 100000,            # total over all MPI ranks
+                "n_warmup_cycles": 500,
+                "length_cycle": 2000,
                 "perform_tail_fit": True,
                 "fit_max_moment": 7,
                 "fit_min_w": 1.8,              # Ha
                 "fit_max_w": 4.5,              # Ha
-                "mu_search": {"n_cycles": 100000},
+                "mu_search": {"n_cycles": 5000},
             },
         }],
     },

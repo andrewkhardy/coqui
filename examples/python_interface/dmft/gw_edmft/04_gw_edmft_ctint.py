@@ -1,8 +1,11 @@
 """
 GW+EDMFT on SrVO3 with the CT-INT impurity solver (TRIQS/ctint).
 
-The sign problem here is uncontrolled for the current impurity problem of SrVO3, 
-so this script is a reference for the call. 
+CT-INT expands in the interaction, so its cost is set by the expansion order (roughly beta 
+times the interaction) and it suits weakly correlated impurities. Its self-energy comes from 
+the measured M(tau) without a Dyson inversion and needs no tail fit. For the t2g shell of 
+SrVO3 the sign problem is uncontrolled, so this script documents the call rather than a 
+converging setup.
 
     mpirun -n N python 04_gw_edmft_ctint.py
 """
@@ -34,32 +37,42 @@ thc = coqui.make_thc_coulomb(mf=mf, params=thc_params)
 gw_edmft_params = {
     "outdir": "./",
     "prefix": "svo",
-    "niter": 1,
+    "niter": 1,                     # GW+EDMFT cycles; one for the example, 10 or more to converge
     "gw_iter_per_loop": 1,
     "edmft_iter_per_loop": 1,
-    "screen_type": "gw_edmft",      # screening model: gw_edmft (impurity polarization) or rpa
+    # screening of the lattice polarization. "rpa": only the EDMFT self-energy is embedded;
+    # "gw_edmft": the impurity polarization corrects Pi as well. Converge the "rpa" stage first
+    # and switch to "gw_edmft" from its checkpoint: updating the screening and the band
+    # structure at the same time is delicate.
+    "screen_type": "rpa",
     "div_treatment": "gygi_metal",
     "iter_alg": {"alg": "damping", "mixing": 0.15},
 
     "edmft": {
         "chkpt_h5": "svo_ctint.dmft.h5",
+        # DLR mesh of the impurity problem. The GW mesh (the default) is tighter than Monte Carlo
+        # data can follow: a looser eps keeps the solver output free of leakage
+        "iaft": {"wmax": 5, "eps": 1e-10},
 
         "impurity": [{
             "init_imp_results": "dc",
             "degenerate_blk": [[0, 1, 2, 3, 4, 5]],
-            "chemical_potential": {"tolerance": 0.1},
+            "chemical_potential": {"tolerance": 0.1},   # search tolerance, in electrons
 
-            # CT-INT: the tau grids follow the impurity DLR mesh; the density-correlator
-            # measurement (n_tau_chi2 points) dominates the cost of a production solve
+            # CT-INT: the tau grids follow the impurity DLR mesh
             "solver": {
                 "type": "ctint",
-                "n_cycles": 2000000,           # total over all MPI ranks
-                "n_warmup_cycles": 6000,
-                "length_cycle": 60,
+                "n_cycles": 200000,            # total over all MPI ranks
+                "n_warmup_cycles": 500,
+                # one measurement of the density correlator costs thousands of moves, so a
+                # short cycle only adds correlated measurements
+                "length_cycle": 2000,
                 "n_tau_chi2": 1001,            # tau points of the density correlator
-                "alpha_mode": "signed",        # "auto": shifts centred on the lattice occupation of an
-                                               # almost empty or full orbital (far lower expansion order)
-                "mu_search": {"n_cycles": 100000},
+                # "auto": an orbital whose lattice occupation is within 0.05 of 0 or 1 gets shifts
+                # centred on it (a far lower expansion order); the others keep the "signed"
+                # shifts 0.5 +- 0.51
+                "alpha_mode": "auto",
+                "mu_search": {"n_cycles": 10000},
             },
         }],
     },

@@ -36,22 +36,30 @@ thc = coqui.make_thc_coulomb(mf=mf, params=thc_params)
 gw_edmft_params = {
     "outdir": "./",
     "prefix": "svo",
-    "niter": 1,                     # number of GW+EDMFT cycles
+    "niter": 1,                     # GW+EDMFT cycles; one for the example, 10 or more to converge
     "gw_iter_per_loop": 1,          # GW updates per cycle
     "edmft_iter_per_loop": 1,       # EDMFT updates per cycle
-    "screen_type": "gw_edmft",      # screening model: gw_edmft (impurity polarization) or rpa
+    # screening of the lattice polarization. "rpa": only the EDMFT self-energy is embedded;
+    # "gw_edmft": the impurity polarization corrects Pi as well. Converge the "rpa" stage first
+    # and switch to "gw_edmft" from its checkpoint: updating the screening and the band
+    # structure at the same time is delicate.
+    "screen_type": "rpa",
     "div_treatment": "gygi_metal",  # q -> 0 divergence treatment
     "iter_alg": {"alg": "damping", "mixing": 0.15},
 
     "edmft": {
         "chkpt_h5": "svo_ctseg.dmft.h5",       # EDMFT checkpoint of this run
-        # "iaft": {"wmax": 5, "eps": 1e-10},   # DLR mesh of the impurity problem (default: the GW one)
+        # DLR mesh of the impurity problem. The GW mesh (the default) is tighter than Monte Carlo
+        # data can follow: a looser eps keeps the solver output free of leakage
+        "iaft": {"wmax": 5, "eps": 1e-10},
 
         # one block per impurity: the workflow's keys and the solver table
         "impurity": [{
             "init_imp_results": "dc",          # initial impurity self-energy/polarization: dc or zero
             "degenerate_blk": [[0, 1, 2, 3, 4, 5]],   # the t2g spin-orbitals are equivalent
-            "chemical_potential": {"tolerance": 0.1},  # impurity chemical-potential search
+            # impurity chemical-potential search: one occupations-only solve per cycle, more only
+            # when the impurity density is off the target by more than `tolerance` electrons
+            "chemical_potential": {"tolerance": 0.1},
 
             # CT-SEG: `type` names the backend; the other keys are the solver's
             "solver": {
@@ -60,7 +68,8 @@ gw_edmft_params = {
                 "n_warmup_cycles": 6000,
                 "length_cycle": 60,
                 "measure_pert_order": True,
-                "perform_tail_fit": True,      # tail fit of the self-energy
+                # tail fit of the self-energy. The window is problem-dependent. 
+                "perform_tail_fit": True,
                 "fit_max_moment": 12,
                 "fit_min_w": 1.8,              # Ha
                 "fit_max_w": 4.5,              # Ha
