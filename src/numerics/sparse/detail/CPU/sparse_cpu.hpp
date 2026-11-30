@@ -38,6 +38,10 @@ namespace math::sparse
 {
 namespace backup_impl
 {
+// y = beta y, with beta = 0 an overwrite as in BLAS: the output may be uninitialized (NaN times 0 stays NaN)
+template<typename T>
+inline void scale(T& y, T beta) { y = (beta == T(0)) ? T(0) : y * beta; }
+
 template<typename T, typename I1, typename I2>
 void csrmv(const char transa,
            const int M,
@@ -59,7 +63,7 @@ void csrmv(const char transa,
   {
     for (int nr = 0; nr < M; nr++, y++, pntrb++, pntre++)
     {
-      (*y) *= beta;
+      scale(*y, beta);
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
       {
         if (*(indx + i) >= K)
@@ -71,7 +75,7 @@ void csrmv(const char transa,
   else if (transa == 't' || transa == 'T')
   {
     for (int k = 0; k < K; k++)
-      (*(y + k)) *= beta;
+      scale(*(y + k), beta);
     for (int nr = 0; nr < M; nr++, pntrb++, pntre++, x++)
     {
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
@@ -85,12 +89,12 @@ void csrmv(const char transa,
   else if (transa == 'h' || transa == 'H' || transa == 'c' || transa == 'C')
   {
     for (int k = 0; k < K; k++)
-      (*(y + k)) *= beta;
+      scale(*(y + k), beta);
     for (int nr = 0; nr < M; nr++, pntrb++, pntre++, x++)
     {
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
       {
-        if (*indx >= K)
+        if (*(indx + i) >= K)
           continue;
         *(y + (*(indx + i))) += alpha * (*(A + i)) * (*x);
       }
@@ -119,7 +123,7 @@ void csrmv(const char transa,
   {
     for (int nr = 0; nr < M; nr++, y++, pntrb++, pntre++)
     {
-      (*y) *= beta;
+      scale(*y, beta);
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
       {
         if (*(indx + i) >= K)
@@ -131,7 +135,7 @@ void csrmv(const char transa,
   else if (transa == 't' || transa == 'T')
   {
     for (int k = 0; k < K; k++)
-      (*(y + k)) *= beta;
+      scale(*(y + k), beta);
     for (int nr = 0; nr < M; nr++, pntrb++, pntre++, x++)
     {
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
@@ -145,12 +149,12 @@ void csrmv(const char transa,
   else if (transa == 'h' || transa == 'H' || transa == 'c' || transa == 'C')
   {
     for (int k = 0; k < K; k++)
-      (*(y + k)) *= beta;
+      scale(*(y + k), beta);
     for (int nr = 0; nr < M; nr++, pntrb++, pntre++, x++)
     {
       for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
       {
-        if (*indx >= K)
+        if (*(indx + i) >= K)
           continue;
         *(y + (*(indx + i))) += alpha * std::conj(*(A + i)) * (*x);
       }
@@ -189,7 +193,7 @@ void csrmm(const char transa,
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, C += ldc)
       {
         for (int i = 0; i < N; i++)
-          (*(C + i)) *= beta;
+          scale(*(C + i), beta);
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
         {
           if (*(indx + i) >= K)
@@ -209,7 +213,7 @@ void csrmm(const char transa,
       // not optimal, but simple
       for (int i = 0; i < K; i++)
         for (int j = 0; j < N; j++)
-          (*(C + i * ldc + j)) *= beta;
+          scale(*(C + i * ldc + j), beta);
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, B += ldb)
       {
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
@@ -231,7 +235,7 @@ void csrmm(const char transa,
       // not optimal, but simple
       for (int i = 0; i < K; i++)
         for (int j = 0; j < N; j++)
-          (*(C + i * ldc + j)) *= beta;
+          scale(*(C + i * ldc + j), beta);
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, B += ldb)
       {
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
@@ -284,7 +288,7 @@ void csrmm(const char transa,
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, C += ldc)
       {
         for (int i = 0; i < N; i++)
-          (*(C + i)) *= beta;
+          scale(*(C + i), beta);
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
         {
           if (*(indx + i) >= K)
@@ -304,7 +308,7 @@ void csrmm(const char transa,
       // not optimal, but simple
       for (int i = 0; i < K; i++)
         for (int j = 0; j < N; j++)
-          (*(C + i * ldc + j)) *= beta;
+          scale(*(C + i * ldc + j), beta);
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, B += ldb)
       {
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
@@ -326,7 +330,7 @@ void csrmm(const char transa,
       // not optimal, but simple
       for (int i = 0; i < K; i++)
         for (int j = 0; j < N; j++)
-          (*(C + i * ldc + j)) *= beta;
+          scale(*(C + i * ldc + j), beta);
       for (int nr = 0; nr < M; nr++, pntrb++, pntre++, B += ldb)
       {
         for (I2 i = *pntrb - p0; i < *pntre - p0; i++)
