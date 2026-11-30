@@ -68,10 +68,10 @@ gw_edmft_params = {
                 # short cycle only adds correlated measurements
                 "length_cycle": 2000,
                 "n_tau_chi2": 1001,            # tau points of the density correlator
-                # "auto": an orbital whose lattice occupation is within 0.05 of 0 or 1 gets shifts
-                # centred on it (a far lower expansion order); the others keep the "signed"
-                # shifts 0.5 +- 0.51
-                "alpha_mode": "auto",
+                # shifts of the interaction vertices: "half_filling" keeps the Monte Carlo sign at
+                # any filling; the default "occupation" gives a far lower expansion order, but
+                # only for almost empty or full orbitals, which the t2g shell (1/6 filled) is not
+                "alpha_mode": "half_filling",
                 "mu_search": {"n_cycles": 10000},
             },
         }],

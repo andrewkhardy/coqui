@@ -18,20 +18,24 @@ from coqui.dmft.tests.hubbard_holstein_dimer import DimerParams, DimerED, make_i
 
 # Monte Carlo budget (n_cycles is the total over ranks; the chiAB measurement dominates the cost, so
 # length_cycle is large and the chi grid short: ~27 s per production solve on one rank, expansion
-# order ~25, sign 1) and the tolerances. Measured once on one rank over the seeds 11, 12, 13 at this
-# budget (spread = max - min of the three, bias = |three-seed mean - exact|): density spread 2.9e-3,
-# bias 4.3e-3; |G(iw0)| spread 7e-4, bias 6e-5; Sigma_dyn(iw0) spread 4e-3, bias 2e-4; Sigma_infty
-# spread 6e-5, bias 9e-5; W spread 1.8 %, bias 4.3 %; Pi spread 9 %, bias 25 % at iv0 and 14 % at
-# iv1. The Pi bias is the plateau subtraction of chiAB(tau): on this finite system the connected
-# correlator has not decayed by beta/2, so chi(iv0) is ~8 % low, and the Dyson step Pi = chi/(U chi - 1)
-# amplifies that by 1/(1 - U chi) ~ 2.8 (the density route, chi - beta n n, was 25 % off the other
-# way: the measured densities' noise times beta). The tolerances cover three spreads plus the bias;
-# Pi's is therefore loose and pins the sign and magnitude only, while D0 = D/2 and the sign of u are
-# pinned by Sigma_dyn, Sigma_infty and W.
+# order ~25, sign 1, with the half-filling shifts: the impurity is half filled) and the tolerances.
+# The tolerances are three times the largest deviation over 16 solves at this budget under mpirun
+# (4 on one rank, 6 on two, 6 on four; base seeds 11 and 111), where triqs_ctint is not reproducible
+# at a fixed seed, so every run is a fresh sample. Largest deviations: density 7.6e-3; |G(iw0)|
+# 0.12 %; Sigma_dyn(iw0) 6.7e-3; Sigma_infty 1.5e-4; W 5.1 %; Pi 29 %; the occupations-only density
+# against the production one 3.5e-2 (two independent samples); sigma_infty_mismatch 4.2e-3 here and
+# 5.7e-3 over 17 further solves. A single python process, in which TRIQS runs without MPI, is
+# deterministic and gives a far smaller sigma_infty_mismatch (7e-6 at seed 11); the tolerances are
+# not set by that mode. The Pi deviation is mostly a bias, the plateau subtraction of chiAB(tau): on
+# this finite system the connected correlator has not decayed by beta/2, so chi(iv0) is ~8 % low,
+# and the Dyson step Pi = chi/(U chi - 1) amplifies that by 1/(1 - U chi) ~ 2.8 (the density route,
+# chi - beta n n, was 25 % off the other way: the measured densities' noise times beta). Pi's
+# tolerance is therefore loose and pins the sign and magnitude only, while D0 = D/2 and the sign of
+# u are pinned by Sigma_dyn, Sigma_infty and W.
 _SOLVER = {"n_cycles": 20000, "n_warmup_cycles": 500, "length_cycle": 200, "n_tau_chi2": 201,
-           "random_seed": 11}
-_TOL = {"density": 0.015, "g0_rel": 0.005, "sigma0": 0.015, "sigma_infty": 5e-4, "w_rel": 0.10,
-        "pi_rel": 0.6}
+           "random_seed": 11, "alpha_mode": "half_filling"}
+_TOL = {"density": 0.025, "density_occupations_only": 0.1, "g0_rel": 0.005, "sigma0": 0.02,
+        "sigma_infty": 5e-4, "sigma_infty_mismatch": 0.02, "w_rel": 0.15, "pi_rel": 0.9}
 
 
 @pytest.fixture(scope="module")
@@ -63,9 +67,10 @@ def test_ctint_solver_solve(dimer):
        the polaron shift. The two spin blocks are equal
        (averaged over the degenerate group). Diagnostics carry average_sign, average_order,
        max_cond and sigma_infty_mismatch (alpha shift + M_hartree against the Hartree-Fock
-       Sigma_infty, within _TOL["sigma_infty"]: a wrong static part of either shows here);
+       Sigma_infty, within _TOL["sigma_infty_mismatch"]: a wrong static part of either shows here);
        solver_data the four library objects.
-    2. Occupations-only solve: no Sigma, Pi None; density within _TOL["density"] of case 1's;
+    2. Occupations-only solve: no Sigma, Pi None; density within _TOL["density_occupations_only"]
+       of case 1's (two independent Monte Carlo samples);
        diagnostics carry average_sign.
     3. A gf_struct with blocks of unequal size is rejected by solve with ValueError naming
        "equal size", before any solver is built (the problem is the dimer's arrays padded to
@@ -94,15 +99,15 @@ def test_ctint_solver_solve(dimer):
     assert abs(got[0] - exact[0]) / abs(exact[0]) < tol, key
     assert abs(got[1] - exact[1]) / abs(exact[1]) < tol, key
   assert {"average_sign", "average_order", "max_cond", "sigma_infty_mismatch"} <= set(result.diagnostics)
-  # the constant of the Monte Carlo Sigma against the Hartree-Fock one: both are estimates of the
-  # same number, so they agree within the Monte Carlo error (4e-5 at most over the seeds 11-13)
-  assert result.diagnostics["sigma_infty_mismatch"] < _TOL["sigma_infty"]
+  # the constant of the Monte Carlo Sigma against the Hartree-Fock one: two estimates of the same
+  # number, so they agree within the Monte Carlo error (a wrong static term is off by ~0.1 or more)
+  assert result.diagnostics["sigma_infty_mismatch"] < _TOL["sigma_infty_mismatch"]
   assert abs(result.diagnostics["average_sign"]) > 0.5
   assert set(result.solver_data) == {"M_tau", "G_iw", "density", "chiAB_tau"}
 
   density = solver.solve(problem, occupations_only=True, chkpt=None)
   assert density.occupations_only and density.Pi_iw_data is None
-  assert abs(density.density - result.density) < _TOL["density"]
+  assert abs(density.density - result.density) < _TOL["density_occupations_only"]
   assert "average_sign" in density.diagnostics
 
   nw_f, nw_b = len(ref["wn_f"]), len(ref["wn_b"])

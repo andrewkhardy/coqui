@@ -37,14 +37,21 @@ from coqui.dmft.ctint import ctint_utils as cu
 _NOT_IMPLEMENTED_KEYS = ("alpha_recenter", "alpha_delta_offdiag", "alpha_cross", "alpha_delta_cross",
                          "alpha_center_from", "measure_chi", "chi_connected", "reuse_config",
                          "restart_n_warmup_cycles")
-_ALPHA_MODES = ("signed", "auto")
+_ALPHA_MODES = ("occupation", "half_filling")
+_ALPHA_DELTA = {"occupation": 0.02, "half_filling": 0.51}
+# away from particle-hole symmetry the occupation-centred shifts lose the Monte Carlo sign as a
+# colour moves away from empty or full; beyond this distance of a reference occupation from 0 and 1
+# the solve warns before sampling
+_OCCUPATION_ADVISORY = 0.08
+# average sign below which a solve warns
+_LOW_SIGN = 0.5
 
 
 def _mesh_indices(mesh):
   return np.array([w.index for w in mesh], dtype=np.int64)
 
 
-def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_centers, alpha_deltas, n_tau,
+def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_mode, alpha_delta, n_tau,
                  n_tau_bosonic, n_tau_chi2):
   """
   One TRIQS/ctint solve of the converted problem.
@@ -64,18 +71,26 @@ def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_centers, al
       ``Solver.solve``.
   occupations_only : bool
       ``measure_M_tau=False``, ``post_process=False``, no ``chiAB``.
-  alpha_centers, alpha_deltas : array (n_color,)
+  alpha_mode : str
+      ``"occupation"`` or ``"half_filling"`` (see ``CtintSolver``).
+  alpha_delta : float
+      Half-width of the shifts.
   n_tau, n_tau_bosonic, n_tau_chi2 : int
 
   Returns
   -------
-  triqs_ctint.Solver
+  S : triqs_ctint.Solver
       After the solve; the caller reads its measured objects.
+  alpha_info : dict
+      ``centers`` (n_color,), ``offdiag_max`` (largest off-diagonal density of the reference inside
+      a block, 0 for ``"half_filling"``) and ``reference`` (the Hartree-Fock density matrices, one
+      per block, or ``None``).
 
   Raises
   ------
   RuntimeError
-      The solver's DLR meshes differ from the conversion's.
+      The solver's DLR meshes differ from the conversion's; the Hartree-Fock reference does not
+      converge, or differs from the density matrix of the library's shifted Weiss field.
   """
   gf_struct = problem.gf_struct
   beta = problem.beta
@@ -104,8 +119,27 @@ def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_centers, al
   # the alpha tensor: one shift pair per h_int term and per D0 channel
   d_tau = cu.d0_tau_colors(S.D0_iw, gf_struct, int(n_tau_bosonic))
   channels = [d_tau[:, ca, cb] for ca, cb in cu.d0_channel_colors(gf_struct)]
-  alpha = cu.signed_alpha(inputs.h_int, channels, center=alpha_centers, delta=alpha_deltas,
-                          gf_struct=gf_struct)
+  n_color = sum(size for _, size in gf_struct)
+  if alpha_mode == "occupation":
+    d0_static = cu.color_matrix_at_points(S.D0_iw, gf_struct, np.array([0]), beta)[0]
+    reference, n_iter = cu.hartree_fock_reference(S.G0_iw, inputs.h_int, d0_static, gf_struct)
+    centers = np.concatenate([np.diag(rho) for rho in reference])
+    offdiag_max = max(float(np.abs(rho - np.diag(np.diag(rho))).max()) for rho in reference)
+    cross = reference if offdiag_max > 0.0 else None
+    app_log(2, f"ctint alpha_mode occupation: Hartree-Fock reference in {n_iter} iterations, occupations\n"
+               f"  {np.round(centers, 4).tolist()}, largest off-diagonal density {offdiag_max:.4f};\n"
+               f"  shifts n +- {alpha_delta}")
+    distance = float(np.minimum(centers, 1.0 - centers).max())
+    if distance > _OCCUPATION_ADVISORY:
+      app_log(1, f" [WARNING] alpha_mode = \"occupation\": a reference occupation lies {distance:.3f} from 0 and 1.\n"
+                 f"  Unless the impurity is particle-hole symmetric, the occupation-centred shifts lose the\n"
+                 f"  Monte Carlo sign as the occupations move away from empty or full (beyond about\n"
+                 f"  {_OCCUPATION_ADVISORY}); alpha_mode = \"half_filling\" keeps it at any filling, at a larger expansion order.\n")
+  else:
+    reference, cross, offdiag_max = None, None, 0.0
+    centers = np.full(n_color, 0.5)
+  alpha = cu.signed_alpha(inputs.h_int, channels, center=centers, delta=np.full(n_color, float(alpha_delta)),
+                          gf_struct=gf_struct, cross=cross)
   app_log(2, f"ctint alpha tensor: {len(list(inputs.h_int))} h_int vertices + {len(channels)} D0 channels")
 
   solve_params = dict(params)
@@ -123,29 +157,50 @@ def _solve_ctint(inputs, problem, params, *, occupations_only, alpha_centers, al
                         chi_A_vec=chi_ops, chi_B_vec=chi_ops, n_tau_chi2=int(n_tau_chi2))
   with cu.redirect_solver_output(suppress_output, output_file):
     S.solve(**solve_params)
-  return S
+  if reference is not None:
+    # the shifted Weiss field the library built from alpha must be the one the shifts were centred on
+    library = cu.density_matrices(S.G0_shift_iw, gf_struct)
+    mismatch = max(float(np.abs(a - b).max()) for a, b in zip(library, reference))
+    if mismatch > 1e-6:
+      raise RuntimeError(f"ctint_solver::_solve_ctint: the Hartree-Fock reference differs from the density "
+                         f"matrix of triqs_ctint's shifted Weiss field by {mismatch:.2e}")
+  return S, {"centers": centers, "offdiag_max": offdiag_max, "reference": reference}
 
 
 class CtintSolver(ImpuritySolver):
   """
   TRIQS/ctint behind the impurity-solver interface (minimal version).
 
-  Density-density ``h_int`` with the signed alpha tensor; the density correlator is measured on
+  Density-density ``h_int``; the density correlator is measured on
   every production solve, so the polarization is always returned; no configuration reuse.
 
   Solver-block keys: the QMC controls (``n_cycles`` total over ranks, ``n_warmup_cycles``,
   ``length_cycle``, ``random_seed``), ``screen_j`` (default False), ``n_tau_chi2`` (1001, the
-  tau points of the density-correlator measurement, which dominates the cost), ``alpha_mode``
-  (``"signed"``: the shifts ``0.5 +- 0.51`` for every colour; ``"auto"``: a colour whose lattice
-  occupation, ``problem.occupations_sab``, lies within ``alpha_edge`` (0.05) of 0 or 1 gets the
-  narrow shifts ``n +- alpha_bracket`` (0.02) centred on it, which keeps the expansion order and
-  the sign near 1 for an almost empty or full orbital, the others keep the default shifts; after
-  the solve the measured occupation of every centred colour must lie inside its bracket and the
-  sign be at least ``alpha_min_sign`` (0.9), else a warning), ``mu_search``.
+  tau points of the density-correlator measurement, which dominates the cost), ``alpha_mode``,
+  ``mu_search``.
+
+  ``alpha_mode`` chooses the shifts of the vertices ``(n_a - alpha_a)(n_b - alpha_b)``; they are
+  compensated exactly, so the choice moves the expansion order and the Monte Carlo sign, not the
+  result:
+
+  - ``"occupation"`` (default): ``n +- 0.02`` around the occupations of a self-consistent
+    Hartree-Fock reference of the impurity (``ctint_utils.hartree_fock_reference``), with its
+    off-diagonal densities as the cross entries of the static vertices inside a block. The
+    expansion order is then set by the correlations alone, far below the other mode. The sign is
+    kept in two situations: almost empty or full colours, where the order is close to zero (it
+    falls as an occupation moves away from 0 or 1 and is typically lost beyond about 0.1), and a
+    particle-hole symmetric half-filled orbital with a static repulsion, where the symmetry makes
+    every weight positive. A warning is logged before sampling when a reference occupation is
+    further than 0.08 from 0 and 1.
+  - ``"half_filling"``: ``0.5 +- 0.51`` for every colour, i.e. shifts outside [0, 1], which make
+    every factor ``n - alpha`` sign-definite. It keeps the sign at any filling, at an expansion
+    order of about ``0.26 beta sum |U|``.
+
+  A solve whose average sign is below 0.5 logs a warning.
   The tau grids of ``G0`` and ``D0`` follow the impurity DLR mesh, ``max(10001, 2 beta wmax + 1)``
   points; the measured ``M(tau)`` is DLR-fitted at ``1e-6`` up to the DLR ``wmax``. These may be
-  overridden by name (``n_tau``, ``n_tau_bosonic``, ``alpha_center``, ``alpha_delta``,
-  ``m_fit_eps``, ``m_fit_wmax``); ``h_int`` accepts ``"density"`` only; every other key is
+  overridden by name (``n_tau``, ``n_tau_bosonic``, ``alpha_delta`` for the half-width of the shifts
+  of either mode, ``m_fit_eps``, ``m_fit_wmax``); ``h_int`` accepts ``"density"`` only; every other key is
   forwarded to ``triqs_ctint.Solver.solve``. The off-diagonal alpha, chi and configuration-reuse
   keys of a fuller CT-INT setup are rejected by name.
   """
@@ -160,22 +215,18 @@ class CtintSolver(ImpuritySolver):
     rejected += [f"mu_search.{key}" for key in _NOT_IMPLEMENTED_KEYS if key in params.get('mu_search', {})]
     if rejected:
       raise ValueError(f"ctint_solver::CtintSolver: {rejected} are not implemented in this version "
-                       f"of the CT-INT backend (density-density h_int, signed alpha, chi always "
-                       f"measured, no configuration reuse)")
+                       f"of the CT-INT backend (density-density h_int, chi always measured, no "
+                       f"configuration reuse)")
     self.h_int_kind = params.pop('h_int', 'density')
     if self.h_int_kind != 'density':
-      raise ValueError(f"ctint_solver::CtintSolver: this version accepts h_int = \"density\" only "
-                       f"(signed alpha), got {self.h_int_kind!r}")
+      raise ValueError(f"ctint_solver::CtintSolver: this version accepts h_int = \"density\" only, "
+                       f"got {self.h_int_kind!r}")
     self.screen_j = bool(params.pop('screen_j', False))
-    self.alpha_mode = str(params.pop('alpha_mode', 'signed'))
+    self.alpha_mode = str(params.pop('alpha_mode', 'occupation'))
     if self.alpha_mode not in _ALPHA_MODES:
       raise ValueError(f"ctint_solver::CtintSolver: alpha_mode must be one of {_ALPHA_MODES}, got "
                        f"{self.alpha_mode!r}")
-    self.alpha_center = float(params.pop('alpha_center', 0.5))
-    self.alpha_delta = float(params.pop('alpha_delta', 0.51))
-    self.alpha_edge = float(params.pop('alpha_edge', 0.05))
-    self.alpha_bracket = float(params.pop('alpha_bracket', 0.02))
-    self.alpha_min_sign = float(params.pop('alpha_min_sign', 0.9))
+    self.alpha_delta = float(params.pop('alpha_delta', _ALPHA_DELTA[self.alpha_mode]))
     self.n_tau_override = params.pop('n_tau', None)                   # None: from the DLR mesh
     self.n_tau_bosonic_override = params.pop('n_tau_bosonic', None)
     self.n_tau_chi2 = int(params.pop('n_tau_chi2', 1001))
@@ -195,10 +246,9 @@ class CtintSolver(ImpuritySolver):
              f"{caps.general_h_int}, off-diagonal Delta {caps.offdiag_delta},\n"
              f"    complex Hamiltonian {caps.complex_hamiltonian}, retarded interaction "
              f"{caps.retarded_interaction}, polarization {caps.polarization}",
-             f"  alpha_mode {self.alpha_mode}: default shifts {self.alpha_center} +- {self.alpha_delta}"
-             + (f", occupation-centred +- {self.alpha_bracket} within {self.alpha_edge} of 0 or 1, "
-                f"min sign {self.alpha_min_sign}"
-                if self.alpha_mode == "auto" else "")
+             f"  alpha_mode {self.alpha_mode}: shifts "
+             + ("Hartree-Fock occupation" if self.alpha_mode == "occupation" else "0.5")
+             + f" +- {self.alpha_delta}"
              + "; tau grids from the DLR mesh"
              + "".join(f", {name} {value}" for name, value in (("n_tau", self.n_tau_override),
                                                               ("n_tau_bosonic", self.n_tau_bosonic_override))
@@ -223,11 +273,10 @@ class CtintSolver(ImpuritySolver):
 
     1. Convert the problem with ``problem_to_triqs`` (density-density, real, blocks as given).
     2. Reject blocks of unequal size (CT-INT's ``D0`` labels assume one size).
-    3. Resolve the alpha shifts per colour (``alpha_mode``: the default shifts, or
-       ``auto_alpha`` on the problem's lattice occupations) and run the TRIQS solve
-       (``_solve_ctint``): ``G0 = (iw - h0 - Delta)^-1``, ``D0 = D/2``, the signed alpha, the
-       density and (production) ``M(tau)`` and ``chiAB`` measurements; with ``"auto"`` the measured
-       occupations are checked against the brackets (``alpha_bracket_check``), warning on failure.
+    3. Build the alpha shifts (``alpha_mode``: around the Hartree-Fock reference of this problem,
+       or around half filling) and run the TRIQS solve (``_solve_ctint``):
+       ``G0 = (iw - h0 - Delta)^-1``, ``D0 = D/2``, the signed alpha, the density and (production)
+       ``M(tau)`` and ``chiAB`` measurements; an average sign below 0.5 is reported.
     4. Production: the backend's post-processing (``ctint_utils``): occupations from the density
        matrices; Hartree-Fock ``Sigma_infty`` with the D(0) Hartree term; G from the own DLR fit of
        ``M(tau)`` at the IAFT points, averaged over the degenerate blocks; the dynamic self-energy
@@ -258,44 +307,22 @@ class CtintSolver(ImpuritySolver):
       n_tau_bosonic=self.n_tau_bosonic_override)
     app_log(2, f"ctint tau grids from the DLR mesh: n_tau = {n_tau}, n_tau_bosonic = {n_tau_bosonic}, "
                f"n_tau_chi2 = {self.n_tau_chi2}")
-    n_color = sum(size for _, size in gf_struct)
-    if self.alpha_mode == "auto":
-      occ_in = cu.problem_occupations(problem)
-      centers, deltas, is_occ = cu.auto_alpha(occ_in, self.alpha_bracket, self.alpha_edge,
-                                              default_center=self.alpha_center, default_delta=self.alpha_delta)
-      app_log(2, f"ctint alpha_mode auto: {int(is_occ.sum())} of {n_color} colours occupation-centred, n +- "
-                 f"{self.alpha_bracket}\n  (lattice occupations {np.round(occ_in, 4).tolist()}, within "
-                 f"{self.alpha_edge} of 0 or 1),\n  the others at {self.alpha_center} +- {self.alpha_delta}")
-    else:
-      centers = np.full(n_color, self.alpha_center)
-      deltas = np.full(n_color, self.alpha_delta)
-      is_occ = np.zeros(n_color, dtype=bool)
-    S = _solve_ctint(inputs, problem, params, occupations_only=occupations_only,
-                     alpha_centers=centers, alpha_deltas=deltas, n_tau=n_tau,
-                     n_tau_bosonic=n_tau_bosonic, n_tau_chi2=self.n_tau_chi2)
+    S, alpha_info = _solve_ctint(inputs, problem, params, occupations_only=occupations_only,
+                                 alpha_mode=self.alpha_mode, alpha_delta=self.alpha_delta, n_tau=n_tau,
+                                 n_tau_bosonic=n_tau_bosonic, n_tau_chi2=self.n_tau_chi2)
     rho = [0.5 * (np.asarray(S.density[b], dtype=complex) + np.asarray(S.density[b], dtype=complex).conj().T)
            for b in range(len(gf_struct))]
     occupations = {name: np.diag(rho[b]).real.copy() for b, (name, _) in enumerate(gf_struct)}
     dens_c = np.concatenate([np.diag(r).real for r in rho])
     sign = float(np.real(S.average_sign))
     diagnostics = {"average_sign": sign, "average_order": float(S.average_k),
-                   "alpha_centers": centers.astype(float), "alpha_deltas": deltas.astype(float),
-                   "alpha_occupation_centered": is_occ.astype(np.int64)}
-    if abs(sign) < 0.1:
-      app_log(1, f" [WARNING] average sign {sign:.3f} < 0.1; the CT-INT results are unreliable\n"
-                 f"  (try a larger alpha_delta, or a smaller problem)\n")
-    if self.alpha_mode == "auto":
-      check = cu.alpha_bracket_check(dens_c, centers, deltas, is_occ, sign, self.alpha_min_sign)
-      diagnostics.update({"alpha_check_ok": int(check["ok"]), "alpha_max_offset": check["max_offset"]})
-      if check["ok"]:
-        app_log(2, f"ctint alpha check: max |n - centre| {check['max_offset']:.4f} inside the brackets, "
-                   f"sign {sign:.3f}")
-      else:
-        app_log(1, f" [WARNING] the occupation-centred alpha shifts did not hold: colours {check['violations']}\n"
-                   f"  measured outside their bracket (max |n - centre| {check['max_offset']:.4f}) or sign\n"
-                   f"  {sign:.3f} below {self.alpha_min_sign}; the result is unreliable. The lattice occupations\n"
-                   f"  the shifts were centred on differ from the impurity's; a larger alpha_bracket or\n"
-                   f"  alpha_mode = \"signed\" avoids this.\n")
+                   "alpha_centers": np.asarray(alpha_info["centers"], dtype=float),
+                   "alpha_delta": self.alpha_delta, "alpha_offdiag_max": alpha_info["offdiag_max"]}
+    if abs(sign) < _LOW_SIGN:
+      remedy = ("alpha_mode = \"half_filling\" keeps the sign at any filling" if self.alpha_mode == "occupation"
+                else "a larger alpha_delta raises it, at a larger expansion order")
+      app_log(1, f" [WARNING] CT-INT average sign {sign:.3f} is below {_LOW_SIGN}: the statistical error grows as\n"
+                 f"  1/sign and the result is unreliable when the sign vanishes;\n  {remedy}.\n")
     if occupations_only:
       return ImpurityResult(orbital_occupations=occupations, density=float(dens_c.sum()),
                             diagnostics=diagnostics)

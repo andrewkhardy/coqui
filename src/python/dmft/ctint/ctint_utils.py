@@ -23,7 +23,7 @@ M(tau) route to G. The numerics shared with the other QMC backends live in ``qmc
 """
 import numpy as np
 from coqui import app_log
-from triqs.gfs import Gf, fit_gf_dlr
+from triqs.gfs import Gf, fit_gf_dlr, make_gf_dlr
 from coqui.dmft.qmc_postproc import (color_table, block_offsets, color_groups, seed_for_rank,      # noqa: F401
                                      redirect_solver_output, eval_on_points, static_color_matrix,
                                      color_matrix_at_points, d0_tau_colors, average_blocks,
@@ -87,7 +87,7 @@ def resolve_tau_grids(*, beta, dlr_wmax, n_tau=None, n_tau_bosonic=None, n_tau_m
 
 # ---------------------------------------------------------------- alpha
 
-def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
+def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None, cross=None):
   """
   The alpha tensor of a density-density interaction in ``triqs_ctint``'s layout.
 
@@ -96,7 +96,11 @@ def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
   an attractive one. The defaults ``center = 0.5``, ``delta = 0.51`` put the shifts just outside
   [0, 1] at every filling. The library compensates any alpha exactly, so the choice affects the
   sign and the expansion order, not the result. The cross entries ``[., 0, 1]`` and ``[., 1, 0]``
-  are zero. A ``D(tau)`` channel that changes sign (a non-causal bosonic Weiss field, as in the
+  are zero unless ``cross`` is given: then a static vertex between two colours a != b of one block
+  carries the off-diagonal density ``cross[block][a, b]`` in both, for both auxiliary spins, which
+  the library subtracts from the equal-time contraction between the two densities of the vertex
+  (the Fock counterpart of the diagonal shifts). A retarded vertex has no cross entry: its two
+  densities sit at different times. A ``D(tau)`` channel that changes sign (a non-causal bosonic Weiss field, as in the
   first GW+EDMFT iteration from a double-counting start) takes the direction of its dominant
   part, with a warning: no single direction fits, the result stays exact, the Monte Carlo sign
   may suffer.
@@ -111,6 +115,9 @@ def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
       Centre and half-width of the shifts, one value for every colour or one per colour (then
       ``gf_struct`` is required to find the colour of each operator).
   gf_struct : list of (str, int), optional
+  cross : list of np.ndarray (R, R), optional
+      One real symmetric matrix per block; only its off-diagonal elements are read (then
+      ``gf_struct`` is required to find the block of each operator).
 
   Returns
   -------
@@ -120,11 +127,13 @@ def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
   Raises
   ------
   ValueError
-      A non-density-density term of ``h_int``; per-colour shifts without ``gf_struct``.
+      A non-density-density term of ``h_int``; per-colour shifts or ``cross`` without ``gf_struct``.
   """
   per_color = np.ndim(center) > 0 or np.ndim(delta) > 0
-  if per_color and gf_struct is None:
-    raise ValueError("ctint_utils::signed_alpha: per-colour centres or deltas need gf_struct")
+  if (per_color or cross is not None) and gf_struct is None:
+    raise ValueError("ctint_utils::signed_alpha: per-colour centres or deltas and cross entries "
+                     "need gf_struct")
+  block_index = {name: b for b, (name, _) in enumerate(gf_struct)} if gf_struct is not None else {}
   if per_color:
     offs = block_offsets(gf_struct)
     n_color = sum(size for _, size in gf_struct)
@@ -155,6 +164,10 @@ def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
       c1, d1 = shifts((str(b1), int(i1)), None)
       alpha[l, 0, 0, s] = c0 - np.sign(np.real(coef)) * sgn * d0
       alpha[l, 1, 1, s] = c1 + sgn * d1
+      if cross is not None and str(b0) == str(b1) and int(i0) != int(i1):
+        offdiag = float(np.real(cross[block_index[str(b0)]][int(i0), int(i1)]))
+        alpha[l, 0, 1, s] = offdiag
+        alpha[l, 1, 0, s] = offdiag
     for d, channel in enumerate(d0_channels):
       channel = np.asarray(channel, dtype=float)
       scale = np.abs(channel).max()
@@ -174,77 +187,88 @@ def signed_alpha(h_int, d0_channels, center, delta, gf_struct=None):
   return alpha
 
 
-def problem_occupations(problem):
+def density_matrices(block_gf, gf_struct):
   """
-  The occupation of every colour of ``problem.gf_struct`` from ``problem.occupations_sab`` (the
-  lattice occupations the workflow carries), averaged over the degenerate blocks as the solution
-  is symmetrized over them.
-
-  Returns
-  -------
-  np.ndarray (n_color,)
+  The equal-time density matrix of a ``BlockGf`` on the fermionic DLR Matsubara mesh, one real
+  symmetric ``(R, R)`` matrix per block of ``gf_struct``.
   """
-  gf_struct = problem.gf_struct
-  _, _, spin, orb = color_table(gf_struct)
-  occ = np.array([float(np.real(problem.occupations_sab[s, o, o])) for s, o in zip(spin, orb)])
-  offs = block_offsets(gf_struct)
-  for group in problem.degenerate_blk or []:
-    blocks = [int(b) for b in group]
-    for inner in range(gf_struct[blocks[0]][1]):           # position by position over the group's blocks
-      idx = [offs[b] + inner for b in blocks]
-      occ[idx] = occ[idx].mean()
-  return occ
+  out = []
+  for name, _ in gf_struct:
+    rho = np.asarray(make_gf_dlr(block_gf[name]).density())
+    out.append(0.5 * (rho + rho.conj().T).real)
+  return out
 
 
-def auto_alpha(occ, delta, edge, default_center=0.5, default_delta=0.51):
+def hartree_fock_reference(g0_iw, h_int, d0_static, gf_struct, *, mix=0.5, tol=1e-8, max_iter=200):
   """
-  The occupation-based shifts: a colour whose occupation lies within ``edge`` of 0 or 1 gets the
-  shifts ``n +- delta`` centred on its occupation, which keeps the expansion order near 1 and the
-  sign near 1 for an almost empty or full orbital; every other colour keeps the default shifts
-  ``default_center +- default_delta``, because bracketing an occupation away from the edges puts
-  the shifts inside (0, 1), where the sign collapses.
+  The density matrix that the alpha-shifted Weiss field ``G0s`` of ``triqs_ctint`` reproduces when
+  the shifts are centred on it: the fixed point of
+
+      G0s^-1 = G0^-1 - Sigma[rho],        rho = density matrix of G0s,
+
+  with the static self-energy the library builds from the mean shifts,
+
+      Sigma_aa = sum_b (U_ab + D0_ab + D0_ba) rho_bb          (Hartree)
+      Sigma_ab = - U_ab rho_ab,  a != b in one block          (Fock, static vertices only)
+
+  ``U`` is the density-density ``h_int`` and ``D0`` the retarded interaction handed to the solver at
+  zero frequency. The Fock term has the bare coupling alone, because a retarded vertex has no
+  cross entry. Shifts centred on this ``rho`` (diagonal ``rho_aa +- delta``, cross entries
+  ``rho_ab``) bracket the reference occupations by construction.
+
+  The ``U`` part is the self-consistent Hartree-Fock problem of ``triqs_hartree_fock``, which has
+  no retarded interaction: its solver is run on the Weiss field with the Hartree field of ``D0``
+  added, and that field is iterated to self-consistency with the occupations it returns.
 
   Parameters
   ----------
-  occ : array (n_color,)
-      The occupation of every colour (``problem_occupations``).
-  delta : float
-      Half-width of the occupation-centred shifts.
-  edge : float
-      Distance from 0 or 1 within which a colour is occupation-centred.
+  g0_iw : triqs.gfs.BlockGf
+      The Weiss field on the fermionic DLR Matsubara mesh, with a real Hamiltonian.
+  h_int : triqs.operators.Operator
+      Density-density terms ``coef n_a n_b`` only.
+  d0_static : np.ndarray (n_color, n_color)
+      ``D0(i nu = 0)`` as a colour matrix.
+  gf_struct : list of (str, int)
+  mix : float, optional
+      Fraction of the new occupations taken for the Hartree field of ``D0`` in each iteration.
+  tol : float, optional
+      Largest change of an occupation at convergence.
+  max_iter : int, optional
 
   Returns
   -------
-  centers, deltas : np.ndarray (n_color,)
-  is_occ : np.ndarray (n_color,) of bool
-      ``True`` for the occupation-centred colours.
-  """
-  occ = np.asarray(occ, dtype=float)
-  is_occ = (occ <= float(edge)) | (occ >= 1.0 - float(edge))
-  centers = np.where(is_occ, occ, float(default_center))
-  deltas = np.where(is_occ, float(delta), float(default_delta))
-  return centers, deltas, is_occ
+  rho : list of np.ndarray (R, R)
+      One real symmetric matrix per block.
+  n_iter : int
+      Iterations of the ``D0`` Hartree field.
 
-
-def alpha_bracket_check(occ_measured, centers, deltas, is_occ, sign, min_sign):
+  Raises
+  ------
+  RuntimeError
+      No convergence within ``max_iter`` iterations.
   """
-  Whether the occupation-centred shifts were adequate: every occupation-centred colour's measured
-  occupation lies inside its bracket ``|n - c| < delta`` (outside it the sign collapses and the
-  result is unreliable) and the average sign is at least ``min_sign``.
-
-  Returns
-  -------
-  dict
-      ``ok``, ``max_offset`` (largest ``|n - c|`` over the occupation-centred colours, 0 without
-      any) and ``violations`` (their colour indices).
-  """
-  occ_measured, centers, deltas = (np.asarray(x, dtype=float) for x in (occ_measured, centers, deltas))
-  is_occ = np.asarray(is_occ, dtype=bool)
-  offsets = np.abs(occ_measured - centers)
-  violations = [int(i) for i in np.flatnonzero(is_occ & (offsets >= deltas))]
-  max_offset = float(offsets[is_occ].max()) if is_occ.any() else 0.0
-  return {"ok": bool(not violations and float(sign) >= float(min_sign)), "max_offset": max_offset,
-          "violations": violations}
+  from triqs_hartree_fock import ImpuritySolver as HartreeFockSolver
+  offs = block_offsets(gf_struct)
+  hartree_d0 = np.asarray(d0_static, dtype=float) + np.asarray(d0_static, dtype=float).T
+  g0_inv = {name: np.linalg.inv(np.asarray(g0_iw[name].data)) for name, _ in gf_struct}
+  hf_solver = HartreeFockSolver(gf_struct=gf_struct, mesh=g0_iw.mesh, dc=False, force_real=True)
+  occ = np.concatenate([np.diag(rho) for rho in density_matrices(g0_iw, gf_struct)])
+  for iteration in range(1, max_iter + 1):
+    shift = hartree_d0 @ occ
+    for b, (name, size) in enumerate(gf_struct):
+      hf_solver.G0_iw[name].data[:] = np.linalg.inv(g0_inv[name] - np.diag(shift[offs[b]:offs[b] + size])[None])
+    with redirect_solver_output(True, None):
+      # Sigma_HF of the previous iteration is the starting point of the root search
+      hf_solver.solve(h_int=h_int, with_fock=True, one_shot=False, method='krylov', tol=1e-10)
+    rho = [0.5 * (np.asarray(hf_solver.density[name]) + np.asarray(hf_solver.density[name]).T).real
+           for name, _ in gf_struct]
+    new_occ = np.concatenate([np.diag(r) for r in rho])
+    change = float(np.abs(new_occ - occ).max())
+    if change < tol:
+      return rho, iteration
+    occ = (1.0 - mix) * occ + mix * new_occ
+  raise RuntimeError(f"ctint_utils::hartree_fock_reference: no convergence in {max_iter} iterations "
+                     f"(last change {change:.2e})")
 
 
 # ---------------------------------------------------------------- G from M(tau)

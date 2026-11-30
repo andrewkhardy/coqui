@@ -18,7 +18,8 @@ from coqui.dmft.tests.kanamori_holstein_dimer import (KanamoriParams, KanamoriED
 
 # Monte Carlo budget (n_cycles is the total over ranks; the chiAB measurement dominates the cost,
 # so length_cycle is large and the chi grid short: ~30 s per production solve on 4 ranks, expansion
-# order ~30, sign 1) and the tolerances. Measured once on 4 ranks at this budget over the base seeds
+# order ~30, sign 1, with the half-filling shifts: the orbitals are about half filled) and the
+# tolerances. Measured once on 4 ranks at this budget over the base seeds
 # 11 and 111: density off by 2.7e-3 and 2.0e-3; |G_00(iw0)| by 0.01 % and 0.08 %; the off-diagonal
 # G_01(iw0) = 0.093 by 6e-5 and 1e-4; Sigma_dyn_00(iw0) by 3.6e-4 and 1.8e-3; Sigma_dyn_01(iw0) =
 # 0.0074 by 3.7e-4 and 1.2e-4; Sigma_infty_00 = 0.68 by 8.5e-4 and 6.4e-4; Sigma_infty_01 = 0.023 by
@@ -30,7 +31,7 @@ from coqui.dmft.tests.kanamori_holstein_dimer import (KanamoriParams, KanamoriED
 # exact) and the boson coupling g = 0.3: at g = 0.5 the Hartree-Fock and polaron terms of
 # Sigma_infty_00 cancel exactly for these U, U', which would make its check vacuous.
 _SOLVER = {"n_cycles": 20000, "n_warmup_cycles": 500, "length_cycle": 200, "n_tau_chi2": 201,
-           "random_seed": 11}
+           "random_seed": 11, "alpha_mode": "half_filling"}
 _TOL = {"density": 0.01, "g00_rel": 0.003, "g01": 5e-4, "sigma00": 6e-3, "sigma01": 1.5e-3,
         "sigma_infty00": 3e-3, "sigma_infty01": 8e-4, "w_rel": 0.1, "pi_rel": 0.3}
 
