@@ -29,6 +29,8 @@
 #include "utilities/check.hpp"
 #include "IO/ptree/ptree_utilities.hpp"
 #include "nda/nda.hpp"
+#include "nda/h5.hpp"
+#include "h5/h5.hpp"
 #include "grids/g_grids.hpp"
 #include "numerics/device_kernels/kernels.h"
 #include "potentials/potentials_impl.hpp"
@@ -41,8 +43,9 @@ namespace pots
  * Parameters read from ptree:
  * - ndim = 3, Number of dimensions. choices: {2, 3}.
  * - cutoff = 1e-8, Cutoff for small-G limit. For |G|< cutoff, v[g] = 0.0;
- * - screen_type = "none". Screening type. Choices: {"none", "yukawa", "erfc", "erf", "tanh"}
+ * - screen_type = "none". Screening type. Choices: {"none", "yukawa", "erfc", "erf", "tanh", "tanh_table"}
  * - screen_length = 1.0. Screening length. Used depends on screen_type.
+ * - screen_table = "". HDF5 file of "tanh_table" (host only): datasets s (2R+1, 2R+1), N, R, tail_c.
  *
  * In 3d:
  *   - "none":    v(G, kp, kq) = 4*pi / |G + kp - kq|^2
@@ -53,6 +56,9 @@ namespace pots
  * In 2d:  (limited to lattices where a3 = (0,0,Lz))
  *   - "none":    v(G, kp, kq) = 2*pi*Lz / |G + kp - kq|
  *   - "tanh":    v(G, kp, kq) = 2*pi*Lz / |G + kp - kq| * tanh( |G + kp - kq| * screen_length ) 
+ *   - "tanh_table": "tanh" times s(Q), Q = G + kp - kq = (m1 b1 + m2 b2)/N, s(m1 + R, m2 + R) from screen_table
+ *                 where tabulated (not NaN), else 1/(1 + tail_c tanh(|Q| screen_length)). A static, diagonal
+ *                 screened interaction W(Q) = v(Q) s(Q), e.g. a constrained RPA of the states outside the basis.
  */
 class coulomb_t
 {
@@ -69,7 +75,8 @@ class coulomb_t
     ndim( io::get_value_with_default<int>(pt,"ndim",3) ),
     cutoff( io::get_value_with_default<double>(pt,"cutoff",1e-8) ),
     screen_type( io::get_value_with_default<std::string>(pt,"screen_type","none") ),
-    screen_length( io::get_value_with_default<double>(pt,"screen_length",1.0) )
+    screen_length( io::get_value_with_default<double>(pt,"screen_length",1.0) ),
+    screen_table( io::get_value_with_default<std::string>(pt,"screen_table","") )
   {
     utils::check( ndim==2 or ndim==3, "Error in coulomb_t: Invalid ndim:{}", ndim);
     utils::check( cutoff>=0.0, "Error in coulomb_t: Invalid cutoff:{}", cutoff);
@@ -84,12 +91,24 @@ class coulomb_t
         screen_type_id = 2;
       }
     } else {
-      utils::check( screen_type=="none" or screen_type=="tanh",
+      utils::check( screen_type=="none" or screen_type=="tanh" or screen_type=="tanh_table",
                     "Error in coulomb_t: Invalid screen_type:{}",screen_type); 
       if(screen_type == "none") {
         screen_type_id = 0;
       } else if(screen_type == "tanh") {
         screen_type_id = 1;
+      } else if(screen_type == "tanh_table") {
+        screen_type_id = 2;
+        utils::check( not screen_table.empty(), "Error in coulomb_t: screen_type tanh_table needs screen_table.");
+        h5::file file(screen_table, 'r');
+        h5::group grp(file);
+        nda::h5_read(grp, "s", table.s);
+        h5::h5_read(grp, "N", table.N);
+        h5::h5_read(grp, "R", table.R);
+        h5::h5_read(grp, "tail_c", table.tail_c);
+        utils::check( table.N > 0 and table.s.shape() == std::array<long,2>{2*table.R+1, 2*table.R+1},
+                      "Error in coulomb_t: {} holds s of shape ({},{}) for R = {}, N = {}.",
+                      screen_table, table.s.shape()[0], table.s.shape()[1], table.R, table.N);
       }
     }
     if(screen_type == "none") screen_length = 0.0;
@@ -105,6 +124,8 @@ class coulomb_t
     app_log(2,"  cutoff        = {}", cutoff);
     app_log(2,"  screen_type   = {}",screen_type);
     if(screen_type != "none")  app_log(2,"  screen_length = {}",screen_length);
+    if(screen_type == "tanh_table")
+      app_log(2,"  screen_table  = {} (N = {}, R = {}, tail_c = {})",screen_table,table.N,table.R,table.tail_c);
     app_log(2,"");
   }
 
@@ -127,11 +148,13 @@ class coulomb_t
       if constexpr (MEM==HOST_MEMORY) {
         const double tpitz = 2.0*3.14159265358979323846*lattv(2,2);
         auto dk = kp-kq;
+        table.lattv = lattv;
         auto F = pots::detail::eval_2d_impl<decltype(V()),decltype(gv())>(0l,cutoff,screen_type_id,screen_length,tpitz, 
-            V(), gv(), nda::stack_array<double,3>{dk});
+            V(), gv(), nda::stack_array<double,3>{dk}, &table);
         std::ranges::for_each(nda::range(V.extent(0)),F);
       } else {
 #if defined(ENABLE_CUDA)
+        utils::check(screen_type_id != 2, "coulomb_t: screen_type tanh_table is implemented on the host only.");
         kernels::device::eval_2d(cutoff,screen_type_id,screen_length,nda::range(V.extent(0)),V,gv,lattv,kp,kq);
 #else
         static_assert(MEM!=HOST_MEMORY,"Error: Device dispatch without device support.");
@@ -178,11 +201,13 @@ class coulomb_t
       if constexpr (MEM==HOST_MEMORY) {
         const double tpitz = 2.0*3.14159265358979323846*lattv(2,2);
         auto dk = kp-kq;
+        table.lattv = lattv;
         auto F = pots::detail::eval_mesh_2d_impl<decltype(V())>(0l,cutoff,screen_type_id,screen_length, tpitz, 
-            V(), mesh, recv, nda::stack_array<double,3>{dk}); 
+            V(), mesh, recv, nda::stack_array<double,3>{dk}, &table); 
         std::ranges::for_each(g_rng,F);
       } else {
 #if defined(ENABLE_CUDA)
+        utils::check(screen_type_id != 2, "coulomb_t: screen_type tanh_table is implemented on the host only.");
         kernels::device::eval_mesh_2d(cutoff,screen_type_id,screen_length,g_rng,V,mesh,lattv,recv,kp,kq);
 #else
         static_assert(MEM!=HOST_MEMORY,"Error: Device dispatch without device support.");
@@ -220,6 +245,10 @@ class coulomb_t
 
   // screening length parameter
   double screen_length = 1.0;
+
+  // "tanh_table": the HDF5 file and its table
+  std::string screen_table = "";
+  pots::detail::screen_table_t table;
 
 }; 
 

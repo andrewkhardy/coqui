@@ -25,6 +25,7 @@
 #ifndef POTENTIALS_POTENTIALS_IMPL_HPP
 #define POTENTIALS_POTENTIALS_IMPL_HPP
 
+#include <cmath>
 #include <complex>
 #include <algorithm>
 
@@ -39,6 +40,33 @@
 
 namespace pots::detail
 {
+
+/*
+ * Tabulated screening factor of the 2D kernel "tanh_table": s(Q) on the fine lattice Q = (m1 b1 + m2 b2)/N
+ * (s(m1 + R, m2 + R), NaN where not tabulated), and 1/(1 + tail_c tanh(|Q| d)) elsewhere. lattv rows are the
+ * lattice vectors, so m_i = N Q.a_i/(2 pi); a Q off that lattice is an error.
+ */
+struct screen_table_t {
+  nda::array<double, 2> s;
+  long N = 0, R = 0;
+  double tail_c = 0.0;
+  nda::stack_array<double, 3, 3> lattv;
+
+  double factor(double gx, double gy, double gm, double d) const
+  {
+    constexpr double tpi = 2.0 * 3.14159265358979323846;
+    double x1 = (gx * lattv(0, 0) + gy * lattv(0, 1)) / tpi * double(N);
+    double x2 = (gx * lattv(1, 0) + gy * lattv(1, 1)) / tpi * double(N);
+    long m1 = std::lround(x1), m2 = std::lround(x2);
+    utils::check(std::abs(x1 - m1) < 1e-6 and std::abs(x2 - m2) < 1e-6,
+                 "screen_table_t: Q = ({},{}) is not on the (b1, b2)/{} lattice of the table.", gx, gy, N);
+    if (std::abs(m1) <= R and std::abs(m2) <= R) {
+      double v = s(m1 + R, m2 + R);
+      if (not std::isnan(v)) return v;
+    }
+    return 1.0 / (1.0 + tail_c * std::tanh(gm * d));
+  }
+};
 
 template<typename Arr>
 struct eval_mesh_2d_impl {
@@ -57,6 +85,7 @@ struct eval_mesh_2d_impl {
   nda::stack_array<long,3> mesh;
   nda::stack_array<double, 3, 3> recv;
   nda::stack_array<double, 3> dk;
+  screen_table_t const* table = nullptr;
 #endif
 
 #if defined(__CUDACC__)
@@ -90,6 +119,11 @@ struct eval_mesh_2d_impl {
     } else if(screen_type == 1) {
       V(g) =  T( tpitz / gm * tanh(gm*screen_length) );
     }
+#if !defined(__CUDACC__)
+    else if(screen_type == 2) {
+      V(g) =  T( tpitz / gm * tanh(gm*screen_length) * table->factor(gx, gy, gm, screen_length) );
+    }
+#endif
   };
 };
 
@@ -162,6 +196,7 @@ struct eval_2d_impl {
   static_assert(nda::is_view_v<Arr1>, "Dispatch requires views.");
   static_assert(nda::is_view_v<Arr2>, "Dispatch requires views.");
   nda::stack_array<double, 3> dk;
+  screen_table_t const* table = nullptr;
 #endif
 
 #if defined(__CUDACC__)
@@ -186,6 +221,11 @@ struct eval_2d_impl {
     } else if(screen_type == 1) {
       V(g) =  T( tpitz / gm * tanh(gm*screen_length) );
     }
+#if !defined(__CUDACC__)
+    else if(screen_type == 2) {
+      V(g) =  T( tpitz / gm * tanh(gm*screen_length) * table->factor(gx, gy, gm, screen_length) );
+    }
+#endif
   };
 };
 
