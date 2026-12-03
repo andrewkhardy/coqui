@@ -42,19 +42,13 @@ This module relies on the TRIQS ecosystem, in particular:
 - `triqs.utility.mpi` for parallelism
 """
 import numpy as np
-from dataclasses import dataclass
 from itertools import product
 
-from triqs.gfs import (
-    inverse, iOmega_n, Gf, make_gf_dlr, BlockGf, Block2Gf, 
-    MeshImFreq, MeshDLRImFreq, 
-)
-from triqs.operators import c_dag, c, Operator, util
+from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq
+from triqs.mesh import MatsubaraFreq
+from triqs.operators import c_dag, c, util
 from triqs.operators.util.extractors import block_matrix_from_op, extract_U_dict2, dict_to_matrix
-import triqs_modest as modest
-import coqui.dmft as coqui_dmft
 from coqui import app_log
-from coqui.dmft.qmc_postproc import eval_on_points
 
 
 def get_c_to_solver_mapping(solver_struct):
@@ -75,56 +69,6 @@ def get_c_to_solver_mapping(solver_struct):
             o1_dn += blk_dim
 
     return c_to_solver
-
-
-def get_spin_and_orbital_index(block_name, gf_struct_list, imp_index):
-    """
-    Given a block name (e.g., 'up_3') and a gf_struct (list of (name, size)),
-    return:
-        spin : int (0 for up, 1 for down)
-        orbital_range : tuple(start, stop)  # indices in flattened orbital basis
-    """
-    # Parse spin and block index from the name
-    try:
-        prefix, idx_str = block_name.split('_')
-    except ValueError:
-        raise ValueError(f"Invalid block name '{block_name}'; must look like 'up_0', 'down_3', etc.")
-
-    spin_prefix = prefix.lower()
-    if spin_prefix == "up" or spin_prefix == "ud":
-        spin = 0
-    elif spin_prefix == "down":
-        spin = 1
-    else:
-        raise ValueError(f"Unrecognized spin prefix '{prefix}' in '{block_name}'.")
-
-    # 1) Compute same-spin offset from all previous gf_structs
-    offset = 0
-    for k in range(imp_index):
-        for name, size in gf_struct_list[k]:
-            if name.lower().startswith(spin_prefix):
-                offset += int(size)
-
-    # 2) Find local (start, stop) within the target gf_struct, counting only same-spin blocks
-    gf_struct = gf_struct_list[imp_index]
-    start_local = 0
-    found = False
-    for name, size in gf_struct:
-        if name.startswith(spin_prefix + '_'):
-            if name == block_name:
-                found = True
-                stop_local = start_local + size
-                break
-            start_local += size
-
-    if not found:
-        raise KeyError(f"Block name '{block_name}' not found in gf_struct.")
-
-    # 3) Apply offset
-    start = offset + start_local
-    stop  = offset + stop_local
-
-    return spin, (start, stop)
 
 
 def v_pb_to_triqs_notation(v_pb_ijkl):
@@ -151,123 +95,11 @@ def h_int_slater(v_abcd_pb, gf_struct, force_real=True):
                               map_operator_structure=c_to_solver)
     
 
-def h0_operator(h0_sab, gf_struct, *, force_real=True):
-    h0_blk_mat = arr_to_blk_arr(h0_sab, gf_struct)
-    return blk_h0_to_h0_operator(h0_blk_mat, gf_struct, force_real)
-
-
 def blk_h0_to_h0_operator(blk_h0, gf_struct, force_real=True):
     h_loc0_mat = {block : blk_h0[ibl].real if force_real else blk_h0[ibl] for ibl, (block, _) in enumerate(gf_struct) }
     c_dag_vec  = {block : np.matrix([[c_dag(block, o) for o in range(bl_size)]]) for block, bl_size in gf_struct }
     c_vec      = {block : np.matrix([[c(block, o) for o in range(bl_size)]]) for block, bl_size in gf_struct }
     return sum(c_dag_vec[block]*h_loc0_mat[block]*c_vec[block].T for block, bl_size in gf_struct)[0,0]
-
-
-def h0_operator_to_array(h0_op, gf_struct):
-    return blk_arr_to_arr(block_matrix_from_op(h0_op, gf_struct), gf_struct)
-
-
-def to_block_gf(giw_ir, iaft, gf_struct, mesh_iw):
-
-    assert mesh_iw.statistic == 'Fermion', "Only mesh_iw.statistic == Fermion is supported."
-    assert len(giw_ir.shape) == 4, "giw_ir needs to have dimensions (nw, nspins, nbnd, nbnd)"
-    assert giw_ir.shape[2] == giw_ir.shape[3], "giw_ir needs to have dimensions (nw, nspins, nbnd, nbnd)"
-    assert giw_ir.shape[0] == iaft.nw_f, "giw_ir.shape[0] != iaft.nw_f"
-    
-    # giw_ir = (nw, nspin, nbnd, nbnd)
-    nbnd = giw_ir.shape[-1]
-
-    blk_gf = BlockGf(mesh=mesh_iw, gf_struct=gf_struct)
-    mesh_iw_idx = np.array([iwn.index for iwn in mesh_iw])
-
-    # E.g. block structure = [ ("up_0", 1), ("down_0", 1), ("up_1", 2), ("down_1", 2) ]
-    offset = [0, 0]
-    for blk_name, blk_dim in gf_struct:
-        s = 0 if blk_name[:2] == "up" else 1
-        blk_gf[blk_name].data[:] = iaft.w_interpolate(
-            giw_ir[:, s, offset[s]:offset[s]+blk_dim, offset[s]:offset[s]+blk_dim],
-            mesh_iw_idx,
-            stats="f",
-            phys_notation=True
-        )
-        offset[s] += blk_dim
-        assert offset[s] <= nbnd, f"Spin {s} block exceeds band range"
-
-    return blk_gf
-
-
-def to_block2_gf(Diw_ir, iaft, gf_struct, mesh_iw):
-
-    assert mesh_iw.statistic == 'Boson', "Only mesh_iw.statistic == Boson is supported."
-    assert len(Diw_ir.shape) == 5, \
-        "Diw_ir needs to have dimensions (nw, nspin, nspin, nbnd, nbnd)"
-    assert Diw_ir.shape[1] == Diw_ir.shape[2], \
-        "Diw_ir needs to have dimensions (nw, nspin, nspin, nbnd, nbnd)"
-    assert Diw_ir.shape[-1] == Diw_ir.shape[-2], \
-        "Diw_ir needs to have dimensions (nw, nspin, nspin, nbnd, nbnd)"
-    nw_half = iaft.nw_b//2 if iaft.nw_b%2==0 else iaft.nw_b//2 + 1
-    assert Diw_ir.shape[0] == nw_half, "Diw_ir.shape[0] != nw_b_half"
-
-    # Diw_ir = (nw, nspin, nspin, nbnd, nbnd)
-    nbnd = Diw_ir.shape[-1]
-
-    mesh_iw_idx = np.array([iwn.index for iwn in mesh_iw])
-    Diw_data = iaft.w_interpolate_phsym(Diw_ir, mesh_iw_idx, stats="b", phys_notation=True)
-
-    gf_array = []
-    o1 = [0, 0]
-    for name1, dim1 in gf_struct:
-        s1 = 0 if name1[:2] == "up" else 1
-
-        gf_list = []
-        o2 = [0, 0]
-        for name2, dim2 in gf_struct:
-            s2 = 0 if name2[:2] == "up" else 1
-
-            gf = Gf(mesh = mesh_iw, target_shape = (dim1, dim2))
-            gf.data[:] = Diw_data[:, s1, s2, o1[s1]:o1[s1]+dim1, o2[s2]:o2[s2]+dim2]
-
-            o2[s2] += dim2
-            assert o2[s2] <= nbnd, f"Spin {s2} block exceeds band range"
-
-            gf_list.append(gf)
-
-        o1[s1] += dim1
-        assert o1[s1] <= nbnd, f"Spin {s1} block exceeds band range"
-
-        gf_array.append(gf_list)
-
-    names = [name for name, _ in gf_struct]
-    return Block2Gf(names, names, gf_array)
-
-
-def delta_block_gf(delta_wsab, iaft, gf_struct, mesh_f, *, force_real=True):
-    """
-    Convert the hybridization function Delta(iw) to a TRIQS ``BlockGf``.
-
-    Parameters
-    ----------
-    delta_wsab : np.ndarray
-        Delta(iw) of shape ``(niw, nspin, norb, norb)`` on the fermionic sampling frequencies
-        of ``iaft``.
-    iaft : IAFT
-    gf_struct : list of (str, int)
-        The block structure, one ``(name, size)`` per block, e.g. ``[("up_0", 1), ("down_0", 1)]``.
-    mesh_f : triqs.gf.MeshDLRImFreq
-        The fermionic Matsubara mesh of the result.
-    force_real : bool, optional
-        Drop the imaginary part on the tau axis. Default ``True``.
-
-    Returns
-    -------
-    triqs.gf.BlockGf
-        Delta(iw) on ``mesh_f``, one block per entry of ``gf_struct``.
-    """
-    if force_real:
-        delta_tau = iaft.w_to_tau(delta_wsab, 'f')
-        delta_tau.imag = 0.0
-        delta_wsab = iaft.tau_to_w(delta_tau, 'f')
-    return to_block_gf(delta_wsab, iaft, gf_struct, mesh_f)
 
 
 def h_int_operator(v_abcd, gf_struct, *, kind="density", force_real=True):
@@ -312,28 +144,49 @@ def h_int_operator(v_abcd, gf_struct, *, kind="density", force_real=True):
                      f"got {kind!r}")
 
 
-def gf_dlr_from_ir(giw_ir, iaft, mesh_dlr_iw):
-    
-    stats = 'f' if mesh_dlr_iw.statistic == 'Fermion' else 'b'
-    target_shape = giw_ir.shape[1:]
-
-    if stats == 'b':
-        giw_ir_pos = giw_ir.copy()
-        giw_ir = np.zeros([giw_ir_pos.shape[0] * 2 - 1] + target_shape, dtype=complex)
-        giw_ir[: giw_ir_pos.shape[0]] = giw_ir_pos[::-1]
-        giw_ir[giw_ir_pos.shape[0] :] = giw_ir_pos[1:]
-    
-    gf_dlr_iw = Gf(mesh=mesh_dlr_iw, target_shape=target_shape)
-
-    # prepare idx array for spare ir
-    if stats == 'f':
-        mesh_dlr_iw_idx = np.array([iwn.index for iwn in mesh_dlr_iw])
+def gf_dlr_from_ir(a_ir, iaft, mesh):
+    """
+    An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``, by the IAFT
+    interpolation (exact within the IAFT's eps). Fermions: ``a_ir`` on the full mesh
+    ``(nw_f,) + target_shape``; bosons: on its non-negative half ``(nw_b_half,) + target_shape``
+    (particle-hole symmetric, as CoQuí keeps W and Pi).
+    """
+    idx = np.array([w.index for w in mesh])
+    g = Gf(mesh=mesh, target_shape=a_ir.shape[1:])
+    if mesh.statistic == 'Fermion':
+        g.data[:] = iaft.w_interpolate(a_ir, idx, stats='f', phys_notation=True)
     else:
-        mesh_dlr_iw_idx = np.array([iwn.index for iwn in mesh_dlr_iw])
+        g.data[:] = iaft.w_interpolate_phsym(a_ir, idx, stats='b', phys_notation=True)
+    return g
 
-    gf_dlr_iw.data[:] = iaft.w_interpolate(giw_ir, mesh_dlr_iw_idx, stats=stats, phys_notation=True)
 
-    return make_gf_dlr(gf_dlr_iw)
+def eval_on_points(g, n, stat, beta):
+    """
+    A Green's function on a DLR Matsubara mesh (or its DLR coefficients) at Matsubara integers.
+
+    Parameters
+    ----------
+    g : triqs.gfs.Gf or BlockGf
+        On ``MeshDLRImFreq`` or ``MeshDLR``; a ``BlockGf`` gives a list in block order.
+    n : array of int
+        Matsubara integers in CoQuí's convention ``iw = n pi / beta`` (odd for fermions, even for
+        bosons), e.g. ``iaft.wn_mesh('f')``.
+    stat : {"Fermion", "Boson"}
+    beta : float
+
+    Returns
+    -------
+    np.ndarray, shape ``(len(n),) + target_shape``, complex (or a list of them).
+    """
+    if isinstance(g, BlockGf):
+        return [eval_on_points(gb, n, stat, beta) for _, gb in g]
+    gd = g if isinstance(g.mesh, MeshDLR) else make_gf_dlr(g)
+    n = np.asarray(n, dtype=np.int64)
+    k = (n - 1) // 2 if stat == "Fermion" else n // 2
+    out = np.empty((len(n),) + tuple(g.target_shape), dtype=complex)
+    for i, kk in enumerate(k):
+        out[i] = gd(MatsubaraFreq(int(kk), beta, stat))
+    return out
 
 
 def gf_dlr_to_ir(gf_dlr, iaft):
@@ -542,34 +395,6 @@ def arr_to_blk_arr(array, gf_struct):
     return blk_array
 
 
-# deprecated - it is implemented in modest now
-def extract_ij(sigma_infty_embed, embedding):
-    gf_struct_list = [embedding.imp_block_shape[imp] for imp in range(embedding.n_impurities)]
-    sigma_infty_list = []
-    for imp_idx in range(len(gf_struct_list)):
-        imp_out = []
-        for blk_name, blk_dim in gf_struct_list[imp_idx]:
-            spin, orb_range = get_spin_and_orbital_index(blk_name, gf_struct_list, imp_idx)
-            imp_out.append(sigma_infty_embed[spin][orb_range[0]:orb_range[1], orb_range[0]:orb_range[1]])
-        sigma_infty_list.append(imp_out)
-
-    return sigma_infty_list
-
-
-# deprecated - it is implemented in modest now
-def extract_wij(sigma_iw_embed, embedding):
-    gf_struct_list = [embedding.imp_block_shape[imp] for imp in range(embedding.n_impurities)]
-    sigma_iw_list = []
-    for imp_idx in range(len(gf_struct_list)):
-        imp_out = []
-        for blk_name, blk_dim in gf_struct_list[imp_idx]:
-            spin, orb_range = get_spin_and_orbital_index(blk_name, gf_struct_list, imp_idx)
-            imp_out.append(sigma_iw_embed[spin][:, orb_range[0]:orb_range[1], orb_range[0]:orb_range[1]])
-        sigma_iw_list.append(imp_out)
-
-    return sigma_iw_list
-
-
 def symmetrize_blk_mat(blk_mat, deg_blk):
     blk_mat_sym = blk_mat.copy()
     for i, blks in enumerate(deg_blk):
@@ -705,74 +530,12 @@ def symmetrize_blk2_gf(u_iw_blk_gf2, deg_blk, gf_struct):
     return u_iw_sym
 
 
-@dataclass
-class TriqsInputs:
-  """
-  The impurity problem as the TRIQS backends take it, built by ``problem_to_triqs``.
-
-  Attributes
-  ----------
-  mesh_f : triqs.gf.MeshDLRImFreq
-      The symmetrized fermionic DLR Matsubara mesh of ``delta_iw``.
-  mesh_b : triqs.gf.MeshDLRImFreq
-      The symmetrized bosonic DLR Matsubara mesh of ``u_weiss_iw``.
-  h0_op : triqs.operators.Operator
-      The one-body part, ``sum c^dag h0 c`` over the blocks of ``gf_struct``, with ``mu_shift``
-      subtracted from its diagonal.
-  h0_blocks : list of ndarray
-      The same one-body part as one matrix per ``gf_struct`` block, in the order of ``gf_struct``.
-  delta_iw : triqs.gf.BlockGf
-      The hybridization function on ``mesh_f``, one block per ``gf_struct`` block.
-  h_int : triqs.operators.Operator
-      The static interaction, ``h_int_density`` or a Slater operator depending on ``h_int_kind``.
-  u_weiss_iw : triqs.gf.Block2Gf
-      The retarded density-density interaction ``U_ij(i nu)`` on ``mesh_b``, indexed by pairs of
-      ``gf_struct`` blocks.
-  """
-  mesh_f: object
-  mesh_b: object
-  h0_op: object
-  h0_blocks: list
-  delta_iw: object
-  h_int: object
-  u_weiss_iw: object
-
-
 def dlr_meshes(beta, dlr_wmax, dlr_eps):
   """Symmetrized fermionic and bosonic DLR Matsubara meshes of the impurity problem."""
   mesh_f = MeshDLRImFreq(beta=beta, statistic='Fermion', w_max=dlr_wmax, eps=dlr_eps, symmetrize=True)
   mesh_b = MeshDLRImFreq(beta=beta, statistic='Boson', w_max=dlr_wmax, eps=dlr_eps, symmetrize=True)
   return mesh_f, mesh_b
 
-
-def _between_blocks_max(array_sab, gf_struct):
-  """
-  The largest element of a one-body array that couples two different ``gf_struct`` blocks.
-
-  Parameters
-  ----------
-  array_sab : np.ndarray
-      A one-body array of shape ``(..., nspin, norb, norb)``, e.g. ``h0_sab`` or ``delta_wsab``.
-  gf_struct : list of (str, int)
-
-  Returns
-  -------
-  float
-      Largest element being dropped. 
-  """
-  norb = array_sab.shape[-1]
-  block_of = {0: np.zeros(norb, dtype=int), 1: np.zeros(norb, dtype=int)}
-  offset = [0, 0]
-  for index, (name, size) in enumerate(gf_struct):
-    spin = 0 if name[:2] == "up" else 1
-    block_of[spin][offset[spin]:offset[spin] + size] = index
-    offset[spin] += size
-  largest = 0.0
-  for spin in (0, 1):
-    mask = block_of[spin][:, None] != block_of[spin][None, :]
-    if mask.any():
-      largest = max(largest, float(np.abs(array_sab[..., spin, :, :][..., mask]).max()))
-  return largest
 
 def _outside_density_density(A_abcd, *, keep_exchange):
   """
@@ -825,162 +588,3 @@ def _kanamori_tensor(v_abcd):
       out[i, j, j, i] = v_abcd[i, j, j, i]
       out[i, j, i, j] = v_abcd[i, j, i, j]
   return out
-
-
-def _log_dropped_elements(problem, *, h_int_kind, screen_j, real_hamiltonian):
-  """
-  Log the largest element, in Ha, that each reduction of ``problem_to_triqs`` drops.
-
-  A warning is added when the one-body part couples orbitals of different ``gf_struct`` blocks
-  above ``between_blocks_warn`` (downfolded problems carry such elements at the 1e-5 level as
-  numerical noise; the block cutting drops them either way). Nothing is returned: the log is
-  the only report.
-
-  Parameters
-  ----------
-  problem : ImpurityProblem
-      The problem about to be converted.
-  h_int_kind : {"density", "kanamori", "full"}
-      The form of the static interaction; the elements of ``v_abcd`` outside density-density
-      and exchange are reported for ``"density"`` only, the other forms drop nothing.
-  screen_j : bool
-      Whether the retarded exchange is kept (then it is not counted as dropped).
-  real_hamiltonian : bool
-      Whether the imaginary parts of h0 and Delta(tau) are dropped (then their size is reported).
-  """
-  gf_struct = problem.gf_struct
-  h0_between_blocks = _between_blocks_max(problem.h0_sab, gf_struct)
-  delta_between_blocks = _between_blocks_max(problem.delta_wsab, gf_struct)
-  u_outside_dd = _outside_density_density(problem.u_weiss_wabcd, keep_exchange=screen_j)
-  lines = [f"  dropped h0 between blocks        : {h0_between_blocks:.2e} Ha",
-           f"  dropped Delta between blocks     : {delta_between_blocks:.2e} Ha",
-           f"  dropped u outside density-density: {u_outside_dd:.2e} Ha"
-           + (" (exchange kept, screen_j)" if screen_j else "")]
-  if h_int_kind == "density":
-    v_outside_dd = _outside_density_density(problem.v_abcd, keep_exchange=True)
-    lines.append(f"  dropped V outside density-density + exchange: {v_outside_dd:.2e} Ha")
-  if real_hamiltonian:
-    imag_h0 = float(np.abs(problem.h0_sab.imag).max())
-    imag_delta_tau = float(np.abs(problem.iaft.w_to_tau(problem.delta_wsab, 'f').imag).max())
-    lines.append(f"  dropped imaginary parts          : h0 {imag_h0:.2e}, "
-                 f"Delta(tau) {imag_delta_tau:.2e} Ha")
-  app_log(1, "Impurity problem reduced for the solver (h_int = " + h_int_kind + "):\n"
-             + "\n".join(lines) + "\n")
-  between = max(h0_between_blocks, delta_between_blocks)
-  # an h0/Delta element between two blocks above this is physics, not downfolding noise (~1e-5 Ha)
-  between_blocks_warn = 1e-3
-  if between > between_blocks_warn:
-    app_log(1, f" [WARNING] the impurity problem couples orbitals of different gf_struct blocks "
-               f"({between:.2e} Ha, far above\n  the numerical noise of a downfolding); the block "
-               f"structure drops that coupling. Use blocks that contain the coupled\n  orbitals "
-               f"with a backend that accepts them (offdiag_delta).\n")
-
-
-def problem_to_triqs(problem, *, h_int_kind="density", screen_j=False, real_hamiltonian=True):
-  """
-  Build the TRIQS containers of an ``ImpurityProblem``.
-
-  The most general impurity Hamiltonian the function can return is
-
-      H = sum_{blocks} c^dag h0 c  +  h_int[v_abcd]  +  sum_{ij} U_ij(i nu) n_i n_j
-
-  with the hybridization Delta(i omega) alongside. In physical terms:
-
-  - One-body part (h0 and Delta):
-    - block-diagonal in ``gf_struct`` and spin-diagonal (two spin blocks ``up`` and ``down``),
-      matrix-valued inside a block;
-    - elements between two ``gf_struct`` blocks are dropped;
-    - the imaginary parts are dropped when ``real_hamiltonian`` is set;
-    - ``mu_shift`` is subtracted from the diagonal of h0.
-  - Static Coulomb interaction, its form is set by ``h_int_kind``:
-    - ``"density"``: density-density-only interactions
-    - ``"kanamori"``: Hubbard-Kanamori interactions
-    - ``"full"``: general four-index interactions
-    - currently, assume the same interaction for both spins.
-    - the imaginary parts are dropped when ``real_hamiltonian`` is set; 
-  - Retarded interaction:
-    - currently, only the density-density part is supported. (extension will be addressed in the future)
-    - the exchange part is folded into the same-spin channel when ``screen_j`` is set;
-
-  When ``problem.degenerate_blk`` is given, h0, Delta and the retarded interaction are
-  symmetrized over the degenerate groups of blocks. The static interaction is symmetrized only
-  for ``h_int_kind = "density"``: the symmetrization of a Kanamori or full operator is not
-  implemented yet.
-
-  Each part is built by its own builder (``h0_operator``, ``delta_block_gf``,
-  ``h_int_operator``, ``dynamic_4idx_u_to_dd_basis`` + ``to_block2_gf``); this function owns the
-  sequence: the drop report, the meshes, the ``mu_shift``, the builders, the symmetrization.
-
-  Parameters
-  ----------
-  problem : ImpurityProblem
-  h_int_kind : {"density", "kanamori", "full"}, optional
-      The form of the static interaction, see above. Default ``"density"``.
-  screen_j : bool, optional
-      Keep the retarded exchange in the same-spin channel of ``u_weiss_iw`` (as in
-      ``dynamic_4idx_u_to_dd_basis``). Default ``False``.
-  real_hamiltonian : bool, optional
-      Drop the imaginary parts of h0 and Delta(tau) and the interactions. 
-      Default ``True``.
-
-  Returns
-  -------
-  TriqsInputs
-      The converted problem in TRIQS containers. See ``TriqsInputs`` for the data format. 
-
-  Raises
-  ------
-  ValueError
-      For an unknown ``h_int_kind``.
-  """
-  gf_struct = problem.gf_struct
-  if h_int_kind not in ("density", "kanamori", "full"):
-    raise ValueError(f"triqs_utils::problem_to_triqs: h_int must be density, kanamori or full, "
-                     f"got {h_int_kind!r}")
-  _log_dropped_elements(problem, h_int_kind=h_int_kind, screen_j=screen_j,
-                        real_hamiltonian=real_hamiltonian)
-
-  # imaginary mesh for the impurity problem in TRIQS
-  mesh_f, mesh_b = dlr_meshes(beta=problem.beta, dlr_wmax=problem.dlr_wmax, dlr_eps=problem.dlr_eps)
-  
-  # non-interacting Hamiltonian
-  h0_sab = problem.h0_sab - problem.mu_shift * np.eye(problem.h0_sab.shape[-1])
-  h0_op = h0_operator(h0_sab, gf_struct, force_real=real_hamiltonian)
-  # hybridization function
-  delta_gf = delta_block_gf(problem.delta_wsab, problem.iaft, gf_struct, mesh_f,
-                            force_real=real_hamiltonian)
-  # static Coulomb interaction
-  h_int = h_int_operator(problem.v_abcd, gf_struct, kind=h_int_kind, 
-                         force_real=real_hamiltonian)
-  # dynamic Coulomb interaction (currently only density-density terms)
-  u_iw_s1s2 = coqui_dmft.dynamic_4idx_u_to_dd_basis(problem.u_weiss_wabcd, nspin=2, screen_j=screen_j)
-  u_gf = to_block2_gf(u_iw_s1s2.real if real_hamiltonian else u_iw_s1s2, problem.iaft, gf_struct, mesh_b)
-  
-  # symmetrize over degenerate blocks if given
-  if problem.degenerate_blk is not None:
-    delta_gf = modest.symmetrize(delta_gf, problem.degenerate_blk)
-    h0_op = symmetrize_h0_op(h0_op, problem.degenerate_blk, gf_struct)
-    if h_int_kind == "density":
-      h_int = symmetrize_h_int_op(h_int, problem.degenerate_blk, gf_struct)
-    else:
-      app_log(1, f" [WARNING] triqs_utils::problem_to_triqs: the symmetrization of h_int over the "
-                 f"degenerate blocks is implemented\n  for h_int = \"density\" only; the "
-                 f"{h_int_kind} interaction is left unsymmetrized while h0, Delta and u_weiss "
-                 f"are symmetrized.\n")
-    u_gf = symmetrize_blk2_gf(u_gf, problem.degenerate_blk, gf_struct)
-
-  # the matrices of the final (shifted, symmetrized) h0 operator
-  h0_blocks = [np.asarray(blk, dtype=complex) for blk in block_matrix_from_op(h0_op, gf_struct)]
-  return TriqsInputs(mesh_f=mesh_f, mesh_b=mesh_b, h0_op=h0_op, h0_blocks=h0_blocks,
-                     delta_iw=delta_gf, h_int=h_int, u_weiss_iw=u_gf)
-
-
-def analyze_degenerate_blocks(delta_iw, iaft, gf_struct, dlr_wmax, dlr_eps, threshold, *,
-                              force_real=True):
-  """
-  Degenerate groups of ``gf_struct`` blocks inferred from Delta(iw) with ModEST's rule, on the
-  same (real-forced, DLR-sampled) Delta the driver passed to ModEST before this interface.
-  """
-  mesh_f, _ = dlr_meshes(beta=iaft.beta, dlr_wmax=dlr_wmax, dlr_eps=dlr_eps)
-  delta_gf = delta_block_gf(delta_iw, iaft, gf_struct, mesh_f, force_real=force_real)
-  return modest.analyze_degenerate_blocks(delta_gf, threshold=threshold)

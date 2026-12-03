@@ -145,8 +145,8 @@ def plot_edmft_convergence(dmft_chkpt, *, impurity_index=0, check_w=True,
       # Sigma_w1 is optional (only stored by some solver variants); NaN otherwise
       sigma_w1_list.append(conv[6] if conv.shape[0] >= 7 else np.nan)
 
-      # mu_imp (optional; default 0.0 when absent)
-      mu_val = float(res_grp["mu_imp"]) if "mu_imp" in res_grp.keys() else 0.0
+      # mu_imp (optional; NaN, i.e. not drawn, when absent: the GW+EDMFT loop does not record it)
+      mu_val = float(res_grp["mu_imp"]) if "mu_imp" in res_grp.keys() else np.nan
       mu_imp_list.append(mu_val)
 
       # density (optional; -1.0 sentinel when absent)

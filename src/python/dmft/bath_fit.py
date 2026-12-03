@@ -19,314 +19,142 @@ limitations under the License.
 """
 
 """
-Utility functions for bath fitting 
+The causality guard of the bosonic quantities of GW+EDMFT (W_loc - V, U = Weiss - V, Pi_imp).
+
+Each is, when causal, a particle-hole symmetric bosonic response of one sign,
+
+    A(i nu) = - int_0^inf dw B(w) 2w / (w^2 + nu^2),   B(w) >= 0 (a matrix),
+
+i.e. a sum of poles R_p / (i nu - p) with sign(p) R_p >= 0: -(W_loc - V) = V chi V and
+-(U - V) are screening (chi >= 0), and Pi_imp = -chi_irr. The guard checks that form on the DLR
+nodes and, only when it fails, projects onto it: the TRIQS bosonic DLR expansion
+A(i nu) = sum_{w_l != 0} c_l tanh(beta w_l / 2) / (i nu - w_l) - (beta/2) c_0 delta_{nu,0} is
+compressed to few poles (adapol.approx_sop_tol), each residue is projected onto its causal cone
+(Hermitian part, eigenvalues of sign(p) R clipped at 0; c_0 >= 0), and A is rebuilt on the same nodes.
 """
-import triqs.utility.mpi as mpi
 import numpy as np
+import triqs.utility.mpi as mpi
+from triqs.gfs import make_gf_dlr
 from coqui import app_log
 
+# a violation above CAUSAL_TOL (relative to max |A|) fires the projection
+CAUSAL_TOL = 1e-5
 
-def bath_fitting(A_wsab, iw_mesh, statistics, Np=5,
-                 *, name="", iw_mesh_out=None):
-    app_log(2, f"Causal projection for {name} with nbath/orbital = {Np} and statistics = {statistics}")
+
+def _matrices(data):
+    """(nnu, m, m) view of a (nnu, n, n) density-density or (nnu, n, n, n, n) product-basis array:
+    the product basis as M[(ab), (dc)] = A[a, b, c, d], the order in which -A is a Gram matrix
+    (A[a, b, c, d] couples c^dag_b c_a with c^dag_c c_d = (c^dag_d c_c)^dag)."""
+    if data.ndim == 5:
+        n = data.shape[1]
+        return np.swapaxes(data, 3, 4).reshape(len(data), n * n, n * n)
+    return data
+
+
+def _from_matrices(M, shape):
+    if len(shape) == 5:
+        n = shape[1]
+        return np.swapaxes(M.reshape(len(M), n, n, n, n), 3, 4)
+    return M
+
+
+def _dd(data):
+    """The density-density block A[a, a, b, b] of a product-basis array, or the array itself."""
+    if data.ndim == 5:
+        a = np.arange(data.shape[1])
+        return data[:, a[:, None], a[:, None], a[None, :], a[None, :]]
+    return data
+
+
+def causality_violation(A):
+    r"""
+    How far ``A`` (a Gf on a bosonic DLR Matsubara mesh) is from the causal form above, relative to
+    max |A|: the largest over the nodes nu >= 0 of |Im A|, of the positive eigenvalues of A(i nu)
+    (-A >= 0), and of the negative eigenvalues of A(i nu_{k+1}) - A(i nu_k) (-A decreases with |nu|),
+    on the density-density block. 0 for a causal A.
+    """
+    nu = np.array([complex(w).imag for w in A.mesh])
+    D = _dd(A.data)[nu >= 0][np.argsort(nu[nu >= 0])]
+    scale = max(float(np.abs(D).max()), 1e-300)
+    H = 0.5 * (D + np.conj(np.swapaxes(D, -1, -2))).real
+    v = max(float(np.abs(D.imag).max()), float(np.linalg.eigvalsh(H).max()))
+    if len(H) > 1:
+        v = max(v, -float(np.linalg.eigvalsh(np.diff(H, axis=0)).min()))
+    return max(v, 0.0) / scale
+
+
+def causal_fit(A):
+    """
+    The causal projection of ``A`` (see the module docstring), on A's mesh.
+
+    TRIQS's bosonic DLR coefficients c_l are those of A(tau) = -sum_l c_l K(tau, w_l) with the
+    fermionic kernel K(tau, w) = e^{-w tau} / (1 + e^{-beta w}), which adapol compresses
+    (``approx_sop_tol`` on its fermionic sampling grid, where the w = 0 node is regular) to
+    A(tau) = -sum_q s_q K(tau, q). At the bosonic frequencies a term is
+    s_q tanh(beta q / 2) / (i nu - q) (-beta s_q / 2 delta_{nu,0} at q = 0), so A is causal exactly
+    when every s_q is positive semidefinite: each s_q is replaced by its PSD part (Hermitian,
+    eigenvalues clipped at 0). The compression tolerance starts at the mesh's eps (relative) and is
+    raised tenfold until adapol meets it (noisy data need fewer, coarser poles), up to 10%.
+    """
     try:
-        from adapol import hybfit as adapol_hybfit
-    except ImportError:
-        raise ImportError("bath fitting requires the adapol package (https://github.com/flatironinstitute/adapol). \n"
-                          "Please ensure that it is installed. ")
-    statistics = 'fermion' if statistics == 'f' else statistics
-    statistics = 'boson' if statistics == 'b' else statistics
-    if statistics not in ("fermion", "boson"):
-        raise ValueError(f"Invalid statistics: {statistics!r}. Use 'fermion' or 'boson'.")
-    if A_wsab.ndim < 3:
-        raise ValueError("A_wsab must be at least 3D: (Nw, norb, norb) or (Nw, nspin, norb, norb).")
-    if A_wsab.shape[-1] != A_wsab.shape[-2]:
-        raise ValueError("The last two dimensions of A_wsab must be equal (square matrices).")
-    if A_wsab.shape[0] != iw_mesh.shape[0]:
-        raise ValueError("Mismatch: A_wsab.shape[0] (Nw) != iw_mesh.shape[0].")
-
-    if iw_mesh_out is None:
-        iw_mesh_out = iw_mesh
-
-    original_shape = None
-    if len(A_wsab.shape) != 4:
-        original_shape = A_wsab.shape
-        A_wsab = A_wsab.reshape(A_wsab.shape[0], -1, A_wsab.shape[-2], A_wsab.shape[-1])
-
-    nspin, error = A_wsab.shape[1], -1
-    A_out = np.zeros((iw_mesh_out.shape[0],) + A_wsab.shape[1:], dtype=A_wsab.dtype)
-    for s in np.arange(nspin):
-        _, __, fit_error, func = adapol_hybfit(
-            A_wsab[:, s], iw_mesh, Np=Np, solver='sdp', verbose=False, statistics=statistics
-        )
-        A_out[:, s] = func(iw_mesh_out)
-        error = max(error, abs(fit_error))
-    app_log(2, f"Causal projection error =  {error}\n")
-
-    if original_shape is not None:
-        A_wsab = A_wsab.reshape(original_shape)
-        A_out = A_out.reshape((iw_mesh_out.shape[0],) + original_shape[1:])
-
-    return A_out
-
-
-def causal_projection_boson(A_iw, iaft, nbath_per_orbital,
-                            ph_symmetry=False, n_exclude_low_freq=0,
-                            w0_regularization=None, target_name=""):
-    """
-    Perform causal projection for bosonic Green's functions.
-
-    This function fits the input bosonic Green's function `A_iw` to a causal
-    representation using bath fitting. It supports optional particle-hole
-    symmetry enforcement and allows for customization of the fitting process.
-
-    Parameters:
-        A_iw (numpy.ndarray): Input bosonic Green's function data.
-        iaft: Kernel object providing the Matsubara frequency mesh and
-                   other transformations.
-        nbath_per_orbital (int): Number of bath orbitals for the fit. If <= 0,
-                                 the bath fit is skipped; any `w0_regularization`
-                                 is still applied.
-        ph_symmetry (bool): If True, enforces particle-hole symmetry by
-                            setting the imaginary part to zero.
-        n_exclude_low_freq (int): Number of lowest-|iw_n| Matsubara frequency
-                            shells to exclude from the fit input (default 0 = no
-                            exclusion). Each shell groups the degenerate +/- pair,
-                            so on a symmetric mesh both members are dropped
-                            together. The fitted function is still evaluated on the
-                            full mesh. On the positive-only (ph_symmetry=True) mesh
-                            this is simply the first `n` points.
-        w0_regularization (optional): Regularization of A(iw=0). Applied whenever it
-                            is not None, independently of `nbath_per_orbital`.
-        target_name (str, optional): Name of the target for reporting purposes.
-
-    Returns:
-        numpy.ndarray: The fitted bosonic Green's function in causal form.
-    """
-    iw_mesh_b = iaft.wn_mesh('b', positive_only=ph_symmetry) * np.pi / iaft.beta
-
-    if w0_regularization is not None:
-        A_iw = apply_w0_regularization(A_iw, iw_mesh_b, w0_regularization, target_name)
-
-    if nbath_per_orbital <= 0:
-        app_log(2, f"Skipping causal projection for {target_name} as nbath_per_orbital <= 0")
-        return A_iw
-
-    if n_exclude_low_freq > 0:
-        unique_mags = np.unique(np.abs(iw_mesh_b))   # ascending; +/-w_n collapse to one entry
-        if n_exclude_low_freq >= unique_mags.size:
-            raise ValueError(
-                f"bath_fit::causal_projection_boson: n_exclude_low_freq="
-                f"{n_exclude_low_freq} removes all {unique_mags.size} frequency "
-                f"shells for {target_name}."
-            )
-        app_log(2, f"  --> Excluding {n_exclude_low_freq} lowest Matsubara frequency "
-                   f"shell(s) from the fit input for {target_name}.")
-        drop_mask = np.isin(np.abs(iw_mesh_b), unique_mags[:n_exclude_low_freq])
-        iw_inputs = iw_mesh_b[~drop_mask]
-        A_iw_input = A_iw[~drop_mask]
-    else:
-        iw_inputs, A_iw_input = iw_mesh_b, A_iw
-
-    A_iw_fit = bath_fitting(
-        A_iw_input, 1j*iw_inputs,
-        statistics="boson", name=target_name,
-        Np=nbath_per_orbital,
-        iw_mesh_out=1j*iw_mesh_b
-    )
-    if ph_symmetry is True:
-        A_iw_fit[:].imag = 0.0
-
-    return A_iw_fit
-
-
-def fit_impurity_results_boson(imp_res, iaft, causal_params):
-    if causal_params is None:
-        return
-    nbath = causal_params.get("nbath_per_orbital_impurity", -1)
-    w0_pi = causal_params.get("w0_treatment_for_pi", None)
-    w0_w = causal_params.get("w0_treatment_for_w", None)
-    if nbath == -1 and w0_pi is None and w0_w is None:
-        return
-
-    if imp_res.get("Pi_iw_data") is None:
-        app_log(1, "No impurity polarization in the results (the backend measured no density correlator):\n"
-                   "  the bosonic causal projection of Pi_imp / W_imp is skipped\n")
-        return
-    n_exclude = causal_params.get("n_exclude_low_freq_impurity", 0)
-    fit_res = {}
-    if mpi.is_master_node():
-        fit_res = {
-            "Pi_iw_data": causal_projection_boson(
-                imp_res["Pi_iw_data"][0], iaft, nbath,
-                ph_symmetry=True, n_exclude_low_freq=n_exclude,
-                w0_regularization=w0_pi,
-                target_name="impurity polarizability"
-            ),
-            "W_iw_data": causal_projection_boson(
-                imp_res["W_iw_data"][0], iaft, nbath,
-                ph_symmetry=True, n_exclude_low_freq=n_exclude,
-                w0_regularization=w0_w,
-                target_name="impurity screened interaction"
-            )
-        }
-    fit_res = mpi.bcast(fit_res)
-    imp_res["Pi_iw_data"][0] = fit_res["Pi_iw_data"]
-    imp_res["W_iw_data"][0] = fit_res["W_iw_data"]
-
-
-def fit_local_results_boson(local_res, iaft, causal_params):
-    if causal_params is None:
-        return
-    nbath = causal_params.get("nbath_per_orbital_wloc", -1)
-    w0_w = causal_params.get("w0_treatment_for_w", None)
-    if nbath == -1 and w0_w is None:
-        return
-
-    n_exclude = causal_params.get("n_exclude_low_freq_wloc", 0)
-    wloc_t_fit = None
-    if mpi.is_master_node():
-        wloc_iw = iaft.tau_to_w_phsym(local_res["Wloc_t"], 'b')
-        nbnd = wloc_iw.shape[-1]
-        wloc_iw_fit = causal_projection_boson(
-            wloc_iw.reshape(-1, nbnd*nbnd, nbnd*nbnd), iaft, nbath,
-            ph_symmetry=True, n_exclude_low_freq=n_exclude,
-            w0_regularization=w0_w,
-            target_name="local screened interaction"
-        )
-        wloc_t_fit = iaft.w_to_tau_phsym(
-            wloc_iw_fit.reshape(-1, nbnd, nbnd, nbnd, nbnd), 'b'
-        )
-
-    wloc_t_fit = mpi.bcast(wloc_t_fit)
-    local_res["Wloc_t"] = wloc_t_fit
-
-
-def fit_u_weiss(u_weiss_iw, iaft, causal_params):
-    if causal_params is None:
-        return u_weiss_iw
-    nbath = causal_params.get("nbath_per_orbital_u_weiss", -1)
-    w0_weiss = causal_params.get("w0_treatment_for_weiss", None)
-    if nbath == -1 and w0_weiss is None:
-        return u_weiss_iw
-
-    n_exclude = causal_params.get("n_exclude_low_freq_u_weiss", 0)
-    u_iw_fit = None
-    if mpi.is_master_node():
-        nbnd = u_weiss_iw.shape[-1]
-        u_iw_fit = causal_projection_boson(
-            u_weiss_iw.reshape(-1, nbnd*nbnd, nbnd*nbnd), iaft, nbath,
-            ph_symmetry=True, n_exclude_low_freq=n_exclude,
-            w0_regularization=w0_weiss,
-            target_name="bosonic Weiss field"
-        )
-        u_iw_fit = u_iw_fit.reshape(-1, nbnd, nbnd, nbnd, nbnd)
-
-    u_iw_fit = mpi.bcast(u_iw_fit)
-    return u_iw_fit
-
-
-def poly_lstsq_extrapolate(x_data, y_data, fit_order=1, x_target=0.0):
-    """
-    Fit y(x) with a polynomial of arbitrary order using least squares,
-    then evaluate the fitted polynomial at x_target.
-
-    Parameters:
-        x_data (array-like): 1D sample locations with shape (nsample,).
-        y_data (numpy.ndarray): Sample values with shape (nsample, ...).
-                                The first axis must match x_data length.
-        fit_order (int): Polynomial order.
-        x_target (float): Extrapolation/evaluation point.
-
-    Returns:
-        numpy.ndarray: Extrapolated value at x_target with shape y_data.shape[1:].
-    """
-    x_data = np.asarray(x_data, dtype=np.float64)
-    y_data = np.asarray(y_data)
-
-    if x_data.ndim != 1:
-        raise ValueError("x_data must be a 1D array.")
-    if y_data.ndim < 1:
-        raise ValueError("y_data must have at least 1 dimension.")
-    if y_data.shape[0] != x_data.shape[0]:
-        raise ValueError("y_data.shape[0] must match x_data.shape[0].")
-    if fit_order < 0:
-        raise ValueError("fit_order must be non-negative.")
-    if x_data.shape[0] < fit_order + 1:
-        raise ValueError(
-            f"Need at least fit_order+1={fit_order+1} samples, got {x_data.shape[0]}."
-        )
-
-    # Vandermonde matrix with ascending powers: [1, x, x^2, ...]
-    vandermonde = np.vander(x_data, N=fit_order + 1, increasing=True)
-
-    # Flatten all trailing dimensions, solve independent least-squares fits in batch
-    y_matrix = y_data.reshape(y_data.shape[0], -1)
-    coeffs, *_ = np.linalg.lstsq(vandermonde, y_matrix, rcond=None)
-
-    # Evaluate polynomial at x_target
-    x_powers = np.power(float(x_target), np.arange(fit_order + 1, dtype=np.float64))
-    y_target = (x_powers[:, None] * coeffs).sum(axis=0)
-
-    return y_target.reshape(y_data.shape[1:])
-
-
-def apply_w0_regularization(A_iw, iw_mesh_b, w0_regularization, target_name):
-    """
-    Apply regularization to the zero-frequency component of the bosonic Green's function.
-
-    This function modifies the bosonic Green's function `A_iw` in place at iw = 0 based
-    on the specified `w0_regularization` method. It supports two types of regularization:
-    "flatten" and "linear_extrapolate". 
-    
-    For "flatten", it flattens the value at iw = 0 by setting it equal to the value 
-    at the first positive frequency. 
-    
-    For "linear_extrapolate", it performs a linear extrapolation using the first two positive frequencies 
-    to estimate the value at iw = 0.
-
-    Parameters:
-        A_iw (numpy.ndarray): Input bosonic Green's function data.
-        iw_mesh_b (numpy.ndarray): Bosonic Matsubara frequency mesh.
-        w0_regularization (string): Type of regularization to apply ("flatten" or "linear_extrapolate").
-        target_name (str): Name of the target for reporting purposes.          
-
-    Returns:
-        numpy.ndarray: The modified bosonic Green's function with regularized iw = 0 component.
-    """
-    app_log(2, f"Applying w=0 regularization for {target_name}:")
-    
-    if w0_regularization == "flatten":
-        
-        # For insulating case, flatten at iw=0 by setting A(iw=0) = A(iw1)
-        app_log(2, f"  --> Flattening {target_name} at w=0.")
-        zero_index = np.where(iw_mesh_b == 0.0)[0][0]
-        A_iw[zero_index] = A_iw[zero_index + 1]
-    
-    elif w0_regularization[:18] == "extrapolate_order_":
-   
+        from adapol import approx_sop_tol
+    except ImportError as e:
+        raise ImportError("the causal projection of a bosonic quantity of GW+EDMFT requires adapol >= 0.2 "
+                          "(https://github.com/flatironinstitute/adapol); install it to continue.") from e
+    beta = A.mesh.beta
+    coef = make_gf_dlr(A)
+    w = np.array([x.value for x in coef.mesh]) / beta
+    C = _matrices(coef.data)
+    scale = float(np.abs(A.data).max())
+    tol = A.mesh.eps * scale
+    while True:
         try:
-            order = int(w0_regularization[18:])
-        except ValueError:
-            raise ValueError(
-                f"Invalid extrapolate_order value: {w0_regularization[18:]}. Must be an integer."
-            )
-        app_log(2, f"  --> Extrapolating {target_name} at w = 0 as an O(w²) polynomial of order {order}.")
-        zero_index = np.where(iw_mesh_b == 0.0)[0][0]
-        available_points = iw_mesh_b[zero_index+1:].shape[0]
-        if order+1 > available_points:
-            raise ValueError(
-                f"extrapolate_order_{order} requires at least {order+1} positive Matsubara points after w=0 for {target_name}."
-            )
+            poles, residues, _ = approx_sop_tol(w, C, tol, beta)
+            break
+        except (ValueError, AssertionError, np.linalg.LinAlgError):
+            tol *= 10
+            if tol > 0.1 * scale:
+                raise RuntimeError("causal_fit: adapol found no pole compression within 10% of the data")
+    z = np.array([complex(x) for x in A.mesh])
+    M = np.zeros((len(z),) + C.shape[1:], dtype=complex)
+    for q, S in zip(poles.real, residues):
+        e, v = np.linalg.eigh(0.5 * (S + S.conj().T))
+        S = (v * np.clip(e, 0.0, None)) @ v.conj().T
+        if abs(q) * beta > 1e-10:
+            M += np.tanh(beta * q / 2) / (z[:, None, None] - q) * S
+        else:
+            M[np.argmin(np.abs(z))] += -(beta / 2) * S
+    out = A.copy()
+    out.data[:] = _from_matrices(M.real.astype(complex), A.data.shape)
+    return out
 
-        x_data = np.array([np.abs(iw)**2 for iw in iw_mesh_b[zero_index + 1:zero_index + 2 + order]])
-        y_data = A_iw[zero_index + 1:zero_index + 2 + order]
-        A_iw[zero_index] = poly_lstsq_extrapolate(x_data, y_data, fit_order=order, x_target=0.0)
 
-    else:
-        raise ValueError(
-            f"Invalid w0_regularization option: {w0_regularization}. "
-            "Use 'flatten' or 'extrapolate_order_<n>'."
-        )
+def causal_guard(A, name, extra_violation=None):
+    """
+    ``A`` itself if it is causal (``causality_violation`` and ``extra_violation`` at most
+    ``CAUSAL_TOL``), else its causal projection (``causal_fit``, on the master rank, broadcast), with a
+    log line naming the quantity, the violation before and after and the size of the change. Raises
+    RuntimeError if the projection is still not causal, ImportError if adapol is needed and missing.
 
-    return A_iw
+    Parameters
+    ----------
+    A : Gf on a bosonic DLR Matsubara mesh, target (n, n) or (n, n, n, n) (product basis)
+    name : str
+    extra_violation : callable, optional
+        A further condition ``Gf -> float``, violated above ``CAUSAL_TOL``.
+    """
+    def violation(X):
+        return max(causality_violation(X), 0.0 if extra_violation is None else extra_violation(X))
+
+    before = violation(A)
+    if before <= CAUSAL_TOL:
+        return A
+    fit = causal_fit(A) if mpi.is_master_node() else None
+    fit = mpi.bcast(fit)
+    after = violation(fit)
+    app_log(1, f"Causality guard: {name} violates causality by {before:.2e} (relative); after the causal "
+               f"projection {after:.2e}, max |change| {float(np.abs(fit.data - A.data).max()):.2e} Ha\n")
+    if after > CAUSAL_TOL:
+        raise RuntimeError(f"causal_guard: {name} is still not causal after the causal projection "
+                           f"(violation {after:.2e} > {CAUSAL_TOL:.0e})")
+    return fit
