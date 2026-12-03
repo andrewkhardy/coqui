@@ -6,7 +6,6 @@
 ### Notes
 
 - DLR mesh construction changed in this release: DLR checkpoints written by CoQui v0.4.0 or earlier are no longer compatible and must be regenerated. 
-- `reuse_config` requires a TRIQS/ctseg build that provides `ConfigDataT` (configuration reuse).
 
 ### Added
 
@@ -14,40 +13,30 @@
 - `CPPDLR` CMake variable to configure against a local cppdlr source tree instead of the one fetched by `FetchContent`. (#51)
 - Linearized quasiparticle self-consistent GW (LQSGW), `run_lqsgw` in the Python API.
 - Linearized quasiparticle approximation of a Dyson-SCF solution as post-processing.
-- CT-SEG configuration reuse across GW+EDMFT iterations (`reuse_config`).
-- `solver.mu_search` table: separate solver parameters for the impurity chemical-potential search.
-- TRIQS/CT-INT as the impurity solver of GW+EDMFT (`solver.type = "ctint"`; density-density interactions).
-- TRIQS/CT-HYB as the impurity solver of GW+EDMFT (`solver.type = "cthyb"`; density-density, Kanamori or full interactions; off-diagonal hybridization inside a block).
-- Impurity-solver diagnostics stored in the DMFT checkpoint.
+- GW+EDMFT as a short Python loop (`examples/python_interface/dmft/gw_edmft/gw_edmft.py`) over `coqui.dmft.Lattice` (`start`, `local`, `embed`, `solve`: CoQuí's GW, the local G/W/V on one impurity DLR mesh pair, the GW double counting, damping and embedding), TRIQS/ModEST, and the solvers' own `solve_generic` (CT-HYB in DLR mode with Sigma = F G^-1; CT-SEG). Impurity helpers in `coqui.dmft`: `hybridization`, `bosonic_weiss`, `h_int`, `D0_iw`, `densities`, `self_energy`, `polarization`, `match_density`.
+- Causality guard of W_loc, the bosonic Weiss field and Pi_imp: a non-causal one is projected (adapol >= 0.2 pole compression, residues projected onto the causal cone), logged, and the run stops if the projection is still not causal.
 
 ### Improved
 
-- Impurity-solver interface refactoring in the DMFT module.
-- The GW+EDMFT log reports each impurity solver's settings and every approximation made to the impurity problem.
 - More stable DLR mesh construction: `cppdlr` pin bumped from `f6bd6ab` to `7a0f60c`. (#51)
 - IAFT mesh compatibility checking when reading a checkpoint. (#51)
 - Convergence logic of the quasiparticle self-consistent loops (`qphf`, `evgw`, `qpgw`, `lqsgw`). 
 
 ### API Updates
 
+- `run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params)` runs the loop of `gw_edmft.py` on a `Lattice`; the params-dict interface, the `ImpuritySolver` backends (`solver.type`, `solver.mu_search`, `reuse_config`, the CT-INT backend), `solve_impurities_from_chkpt`, `DMFTState` and the user-set `causal_projection` bath fits are removed. The impurity results in the DMFT checkpoint are `Sigma_infty`, `Sigma_iw_data`, `Pi_iw_data`, their `_dc` terms, `convergence` and `density`.
+- The impurity levels are G0's exact first moment from its DLR coefficients (replacing `extract_h0_and_delta`'s two-point high-frequency estimate), and the Weiss fields and the Pi Dyson equation are evaluated at the impurity DLR nodes instead of the IAFT grid.
+
 - One input interface for every quasiparticle approximation: `qp_approx` selects the scheme (`"qp_eqn"` or `"lqp"`, replacing `qp_type`), and each scheme reads its controls from its own nested block, `qp_eqn` or `lqp`, instead of flat keys.
 - The flat quasiparticle-equation keys of `evgw`, `qpgw`, `downfold_1e`, `gw_downfold` and `band_interpolation` move into the `qp_eqn` block: `ac_alg` → `qp_eqn.ac_alg`, `Nfit`/`qp_Nfit` → `qp_eqn.ac_nfit`, `eta`/`qp_eta` → `qp_eqn.eta`, `off_diag_mode` → `qp_eqn.off_diag_mode`, `qp_tol` → `qp_eqn.tol`. 
 - `band_plot` no longer draws the legend: call `ax.legend()` after plotting.
-- `edmft.impurity` takes its solver parameters in a nested `solver` table with a `type`; a flat CT-SEG block is still read, with a warning.
-- The solver keys of `edmft.impurity.chemical_potential` move into `solver.mu_search`; the former layout is converted with a warning.
-- Solver-native result objects move to `impurity_{i}/solver_results/` in the DMFT checkpoint.
-- removed legacy `inner_loop_alg` parameter in `run_gw_edmft`.
 
 ### Fixed
 
 - Wrong Wannier projectors from `wannier90` library mode when the outer disentanglement window excludes the lowest of the KS bands at some k-point.
 - Hang in `mlwf_h5_from_wannier90_output` with more than one MPI rank when no `.eig` file is present.
 - Wannier90 output files from `wannier90` library mode silently written to a truncated path outside `outdir` when `outdir/prefix` exceeds 50 characters; library mode now aborts instead.
-- DMFT unit test `test_extract_h0_and_delta_with_real_downfold_gloc` failing with more than one MPI rank.
 - MPI parallelization of `pw2coqui.x`. (issue #11)
-- Output h5 structure of `solve_impurities_from_chkpt` for a re-solved iteration.
-- Impurity selection with `imp_indices` in `solve_impurities_from_chkpt`.
-- Random seed bug in CT-SEG when `random_seed` is provided explicitly.
 
 ### Default Value Updates
 

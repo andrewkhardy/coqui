@@ -1,0 +1,148 @@
+"""
+Unit tests of the impurity-side helpers of GW+EDMFT (coqui.dmft.impurity, bath_fit's causality
+guard, triqs_utils.eval_on_points) on tiny synthetic inputs with known answers. Serial, seconds.
+"""
+import numpy as np
+import pytest
+
+pytest.importorskip("triqs", reason="triqs is required for dmft tests")
+pytest.importorskip("triqs_modest", reason="triqs_modest is required for dmft tests")
+
+from triqs.gfs import Gf, BlockGf, MeshDLRImFreq, make_gf_dlr
+from triqs.operators import n
+from triqs.solver_utils import SolverResults
+
+from coqui.dmft.impurity import (hybridization, bosonic_weiss, h_int, D0_iw, densities, self_energy,
+                                 polarization, _sigma_infty)
+from coqui.dmft.weiss import compute_weiss_boson_w
+from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
+from coqui.dmft.triqs_utils import eval_on_points
+
+BETA = 20.0
+MESH_F = MeshDLRImFreq(beta=BETA, statistic='Fermion', w_max=5.0, eps=1e-10, symmetrize=True)
+MESH_B = MeshDLRImFreq(beta=BETA, statistic='Boson', w_max=5.0, eps=1e-10, symmetrize=True)
+NU = np.array([complex(w).imag for w in MESH_B])
+GF_STRUCT = [("up_0", 2), ("down_0", 2)]
+
+
+def screening(B, w0):
+    """-B 2 w0 / (w0^2 + nu^2) on MESH_B: a causal bosonic function (B >= 0)."""
+    return -np.asarray(B)[None] * (2 * w0 / (w0**2 + NU**2))[:, None, None]
+
+
+def lattice_g(h):
+    G = BlockGf(mesh=MESH_F, gf_struct=GF_STRUCT)
+    for bl, g in G:
+        for k, w in enumerate(MESH_F):
+            g.data[k] = np.linalg.inv(complex(w) * np.eye(2) - h)
+    return G
+
+
+def test_hybridization_levels_are_g0_first_moment():
+    """G_loc = (iw - h)^-1 with Sigma = (0, s): G0^-1 = iw - h + s, so E_imp = h - s exactly and Delta = 0."""
+    h = np.array([[0.3, 0.05], [0.05, -0.2]])
+    s = np.array([[0.1, 0.0], [0.0, 0.2]])
+    G = lattice_g(h)
+    Sigma_dyn = G.copy()
+    Sigma_dyn.zero()
+    Delta, Eimp = hybridization(G, (Sigma_dyn, [s.astype(complex)] * 2))
+    for e in Eimp:
+        assert np.allclose(e, h - s, atol=1e-8)
+    assert max(np.abs(g.data).max() for _, g in Delta) < 1e-8
+
+
+def test_bosonic_weiss_formula():
+    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V; bosonic_weiss with Pi = 0 returns W_loc - V itself."""
+    rng = np.random.default_rng(3)
+    nb = 2
+    V = rng.random((nb,) * 4)
+    W = rng.random((4,) + (nb,) * 4) * 0.1
+    P = rng.random((4,) + (nb,) * 4) * 0.1
+    U = compute_weiss_boson_w(V, W, P)
+    Wf = (W + V).reshape(4, nb * nb, nb * nb)
+    Pf = P.reshape(4, nb * nb, nb * nb)
+    for k in range(4):
+        ref = Wf[k] @ np.linalg.inv(np.eye(nb * nb) + Pf[k] @ Wf[k])
+        assert np.allclose(U[k].reshape(nb * nb, nb * nb) + V.reshape(nb * nb, nb * nb), ref)
+    Wloc = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
+    Wloc.data[:, 0, 0, 0, 0] = screening([[0.5]], 1.0)[:, 0, 0]
+    Pi = Gf(mesh=MESH_B, target_shape=(1, 1))
+    out = bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)
+    assert np.allclose(out.data, Wloc.data)
+
+
+def test_h_int_densities_and_d0():
+    """One orbital: the density-density h_int is U n_up n_dn; N_0 = n_up + n_dn; D0_iw's blocks are U[a, a, b, b]."""
+    G1 = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+    V = np.full((1, 1, 1, 1), 3.0)
+    assert (h_int(V, G1) - 3.0 * n("up_0", 0) * n("down_0", 0)).is_zero()
+    assert (densities(G1)[0] - n("up_0", 0) - n("down_0", 0)).is_zero()
+    G2 = BlockGf(mesh=MESH_F, gf_struct=GF_STRUCT)
+    U = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))
+    dd = screening([[0.4, 0.1], [0.1, 0.3]], 1.5)
+    for a in range(2):
+        for b in range(2):
+            U.data[:, a, a, b, b] = dd[:, a, b]
+    D0 = D0_iw(U, G2)
+    for b1, b2 in (("up_0", "down_0"), ("up_0", "up_0"), ("down_0", "down_0")):
+        assert np.allclose(D0[b1, b2].data, dd.real)
+
+
+def test_sigma_infty_and_self_energy_passthrough():
+    """Sigma_infty of U n_up n_dn + D0(0) on n = (n_up, n_dn): Sigma_up = (U + D0(0)) n_dn + D0(0) n_up
+    (the D0 diagonal kept); CT-SEG/CT-INT results pass through as (Sigma_dynamic, Sigma_HartreeFock)."""
+    G1 = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+    U = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
+    U.data[:, 0, 0, 0, 0] = screening([[0.5]], 1.0)[:, 0, 0]
+    D0 = D0_iw(U, G1)
+    d0 = -0.5 * 2 / 1.0
+    rho = {"up_0": np.array([[0.3]]), "down_0": np.array([[0.6]])}
+    sig = _sigma_infty(rho, 2.0 * n("up_0", 0) * n("down_0", 0), D0)
+    assert np.isclose(sig[0][0, 0], 2.0 * 0.6 + d0 * (0.3 + 0.6))
+    assert np.isclose(sig[1][0, 0], 2.0 * 0.3 + d0 * (0.3 + 0.6))
+    res = SolverResults(Sigma_dynamic=G1, Sigma_HartreeFock=[np.eye(1), 2 * np.eye(1)])
+    dyn, stat = self_energy(res, None, None)
+    assert dyn is G1 and np.allclose(stat[1], 2.0)
+
+
+class _Chi:
+    """A CT-HYB Solver stub: chiAB_dlr of a scalar screening chi, zero occupations."""
+    def __init__(self, chi):
+        g = Gf(mesh=MESH_B, target_shape=(1, 1))
+        g.data[:] = chi
+        self.chiAB_dlr = make_gf_dlr(g)
+        self.G_iw = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+
+    def expectation(self, op):
+        return 0.0
+
+
+def test_polarization_dyson():
+    """Pi = chi (U' chi - 1)^-1 with U' = (V + U)[a, a, b, b], here -chi / (1 - 0.1 chi); causal, so unguarded."""
+    chi = -screening([[0.8]], 1.0)
+    U = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
+    Pi = polarization(SolverResults(Solver=_Chi(chi)), U, np.full((1, 1, 1, 1), 0.1))
+    assert np.allclose(Pi.data[:, 0, 0], -chi[:, 0, 0] / (1 - 0.1 * chi[:, 0, 0]), atol=1e-8)
+
+
+def test_causality_guard():
+    """A causal screening passes the guard unchanged (no adapol needed); a positive bump violates it, and
+    its projection is causal."""
+    A = Gf(mesh=MESH_B, target_shape=(2, 2))
+    A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7) + screening([[0.2, 0.0], [0.0, 0.4]], 2.0)
+    assert causality_violation(A) <= CAUSAL_TOL
+    assert causal_guard(A, "causal") is A
+    B = A.copy()
+    B.data[:, 0, 0] += 0.05
+    assert causality_violation(B) > CAUSAL_TOL
+    pytest.importorskip("adapol")
+    assert causality_violation(causal_guard(B, "bumped")) <= CAUSAL_TOL
+
+
+def test_eval_on_points():
+    """eval_on_points evaluates a DLR Gf at CoQui Matsubara integers (iw = n pi / beta, n odd)."""
+    G = lattice_g(np.diag([0.3, -0.2]))
+    n_pts = np.array([-41, -1, 1, 7, 301])
+    vals = eval_on_points(G["up_0"], n_pts, "Fermion", BETA)
+    for v, k in zip(vals, n_pts):
+        assert np.allclose(np.diag(v), 1.0 / (1j * k * np.pi / BETA - np.array([0.3, -0.2])), atol=1e-8)

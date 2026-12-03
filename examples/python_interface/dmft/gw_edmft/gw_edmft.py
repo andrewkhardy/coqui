@@ -10,7 +10,7 @@ rerunning continues from the last iteration (plot with coqui.dmft.plot_edmft_con
     mpirun -n N python 01_gw.py        # once: svo.mbpt.h5
     mpirun -n N python gw_edmft.py
 
-Cost: n_cycles is per MPI rank; with 64 ranks one cycle takes O(10 min), most of it CT-HYB.
+Cost: not measured yet; n_cycles is per MPI rank, and CT-HYB dominates each cycle.
 """
 import coqui, coqui.dmft as cd, triqs_modest as M
 from triqs_cthyb.solve_generic import solve_generic, solve_density
