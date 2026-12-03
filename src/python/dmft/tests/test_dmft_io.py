@@ -28,17 +28,17 @@ pytest.importorskip("triqs", reason="triqs is required for dmft tests")
 import numpy as np
 from h5 import HDFArchive
 from coqui.dmft.io import (save_impurities, _write_impurity_results, convert_legacy_impurity_block,
-                           _write_solver_results, SOLVER_AGNOSTIC_KEYS)
+                           _write_solver_native_output, SOLVER_AGNOSTIC_KEYS)
 
 _REQUIRED = ['Sigma_infty', 'Sigma_iw_data', 'G_iw_data', 'orbital_occupations', 'density']
 
 
 def _results(marker):
-    """Minimal results dict; `average_sign` carries a marker to identify where it was written."""
+    """Minimal results dict; `mu_imp` carries a marker to identify where it was written."""
     res = {k: np.zeros(1) for k in _REQUIRED}
     res['density'] = 1.0
     res['orbital_occupations'] = {'up_0': np.array([0.5])}
-    res['average_sign'] = float(marker)
+    res['mu_imp'] = float(marker)
     return res
 
 
@@ -60,8 +60,8 @@ def test_save_subset_entry_to_its_own_group(tmp_path):
                         impurity_index=0, chkpt_impurity_index=1)
     with HDFArchive(chkpt, 'r') as ar:
         iter_grp = ar['dmft']['iter3']
-        assert iter_grp['impurity_0']['results']['average_sign'] == 10.0
-        assert iter_grp['impurity_1']['results']['average_sign'] == 21.0
+        assert iter_grp['impurity_0']['results']['mu_imp'] == 10.0
+        assert iter_grp['impurity_1']['results']['mu_imp'] == 21.0
 
 
 def test_final_iter_marker_is_not_moved_by_save_impurities(tmp_path):
@@ -151,39 +151,52 @@ def test_convert_legacy_impurity_block():
     assert 'solver' in SOLVER_AGNOSTIC_KEYS and 'screen_j' not in SOLVER_AGNOSTIC_KEYS
 
 
-def test_write_impurity_results_and_solver_results(tmp_path):
-    """The results writer stores every non-None key, requires the contract's arrays, and
-    _write_solver_results replaces the solver_results group as a whole.
+def test_write_impurity_results_and_solver_native_output(tmp_path):
+    """The results writer updates results/ key by key, removing a key whose value is None, and
+    requires the contract's arrays; _write_solver_native_output replaces the solver_native_output group as a
+    whole.
 
-    Setup: a results dict with a diagnostic and a None entry; solver_data dicts.
+    Setup: a results dict with a None entry; solver_data dicts.
 
     Cases:
-      1. Every non-None key of the dict is under results/; the None key is absent.
+      1. Every non-None key of the dict is under results/; the None key is absent. A second
+         write into the same group with Pi_iw_data None and no 'Sigma_infty_dc' removes the
+         stored Pi_iw_data (a polarization of another solve) and keeps the stored
+         Sigma_infty_dc (a key the loop owns).
       2. A dict without 'G_iw_data' raises KeyError naming it.
-      3. _write_solver_results writes solver_results/ next to results/; a second call with other
+      3. _write_solver_native_output writes solver_native_output/ next to results/; a second call with other
          keys leaves none of the first call's keys; an empty dict removes the group. results/ is
          untouched, so a file with TRIQS objects under results/ (an old checkpoint) still reads.
       4. save_impurities takes solver_data as a list over impurities like impurity_results:
-         with impurity_index=1 only impurity_1 gets its results/ and solver_results/; with
-         impurity_index=-1 every impurity is written, a None entry leaving solver_results/
+         with impurity_index=1 only impurity_1 gets its results/ and solver_native_output/; with
+         impurity_index=-1 every impurity is written, a None entry leaving solver_native_output/
          absent; a list of another length raises ValueError.
     """
     res = _results(3)
     res['warmup_trace'] = None
     with HDFArchive(str(tmp_path / "res.h5"), 'w') as ar:
         _write_impurity_results(h5_grp=ar, impurity_results=res)
-        _write_solver_results(h5_grp=ar, solver_data={'G_iw': np.ones(2), 'note': 'first'})
+        _write_solver_native_output(h5_grp=ar, solver_data={'G_iw': np.ones(2), 'note': 'first'})
     with HDFArchive(str(tmp_path / "res.h5"), 'r') as ar:
-        assert ar['results']['average_sign'] == 3.0 and 'warmup_trace' not in ar['results']
-        assert set(ar['solver_results'].keys()) == {'G_iw', 'note'}
+        assert ar['results']['mu_imp'] == 3.0 and 'warmup_trace' not in ar['results']
+        assert set(ar['solver_native_output'].keys()) == {'G_iw', 'note'}
+    first, second = _results(3), _results(4)
+    first.update(Pi_iw_data=np.ones(2), Sigma_infty_dc=np.ones(2))
+    second['Pi_iw_data'] = None
+    with HDFArchive(str(tmp_path / "twice.h5"), 'w') as ar:
+        _write_impurity_results(h5_grp=ar, impurity_results=first)
+        _write_impurity_results(h5_grp=ar, impurity_results=second)
+    with HDFArchive(str(tmp_path / "twice.h5"), 'r') as ar:
+        assert 'Pi_iw_data' not in ar['results'] and 'Sigma_infty_dc' in ar['results']
+        assert ar['results']['mu_imp'] == 4.0
     with HDFArchive(str(tmp_path / "res.h5"), 'a') as ar:
-        _write_solver_results(h5_grp=ar, solver_data={'M_tau': np.ones(3)})
+        _write_solver_native_output(h5_grp=ar, solver_data={'M_tau': np.ones(3)})
     with HDFArchive(str(tmp_path / "res.h5"), 'r') as ar:
-        assert set(ar['solver_results'].keys()) == {'M_tau'} and 'average_sign' in ar['results']
+        assert set(ar['solver_native_output'].keys()) == {'M_tau'} and 'mu_imp' in ar['results']
     with HDFArchive(str(tmp_path / "res.h5"), 'a') as ar:
-        _write_solver_results(h5_grp=ar, solver_data={})
+        _write_solver_native_output(h5_grp=ar, solver_data={})
     with HDFArchive(str(tmp_path / "res.h5"), 'r') as ar:
-        assert 'solver_results' not in ar.keys()
+        assert 'solver_native_output' not in ar.keys()
     bad = _results(0)
     del bad['G_iw_data']
     with HDFArchive(str(tmp_path / "bad.h5"), 'w') as ar:
@@ -199,43 +212,44 @@ def test_write_impurity_results_and_solver_results(tmp_path):
                             solver_data=[{'G_iw': np.ones(2)}], impurity_index=-1, iteration=4)
     # no subgroup reference may outlive the 'with' block: it would keep the file open read-only
     with HDFArchive(str(tmp_path / "one.h5"), 'r') as ar:
-        assert set(ar['dmft/iter4/impurity_1/solver_results'].keys()) == {'G_iw'}
-        assert ar['dmft/iter4/impurity_1/results/average_sign'] == 2.0
+        assert set(ar['dmft/iter4/impurity_1/solver_native_output'].keys()) == {'G_iw'}
+        assert ar['dmft/iter4/impurity_1/results/mu_imp'] == 2.0
         assert 'impurity_0' not in ar['dmft/iter4'].keys()
     with HDFArchive(str(tmp_path / "one.h5"), 'a') as ar:
         save_impurities(dmft_grp=ar['dmft'], impurity_results=[_results(1), _results(2)],
                         solver_data=[None, {'M_tau': np.ones(3)}], impurity_index=-1, iteration=5)
     with HDFArchive(str(tmp_path / "one.h5"), 'r') as ar:
-        assert 'solver_results' not in ar['dmft/iter5/impurity_0'].keys()
-        assert set(ar['dmft/iter5/impurity_1/solver_results'].keys()) == {'M_tau'}
+        assert 'solver_native_output' not in ar['dmft/iter5/impurity_0'].keys()
+        assert set(ar['dmft/iter5/impurity_1/solver_native_output'].keys()) == {'M_tau'}
 
 
 def test_update_impurity_results_from_chkpt_drops_legacy_solver_objects(tmp_path):
-    """Restarting from a checkpoint written before the solver interface does not carry its TRIQS
-    solver objects into the next iteration's results.
+    """Restarting from a checkpoint that keeps backend-specific data under results/ does not carry
+    it into the next iteration's results.
 
     Setup: a checkpoint whose results/ holds the native arrays plus the legacy keys G_iw,
-    Sigma_iw, Pi_iw, W_iw, Chi_iw (dummies), as CT-SEG wrote them before solver_results/ existed.
+    Sigma_iw, Pi_iw, W_iw, Chi_iw (dummies), as CT-SEG wrote them before solver_native_output/ existed,
+    and the backend diagnostics average_sign and alpha_check_ok.
 
     Cases:
       1. update_impurity_results_from_chkpt loads the native keys (mu_imp, density, ...) and none
-         of the legacy keys.
+         of the legacy keys or diagnostics.
       2. Writing the updated dict with _write_impurity_results therefore produces a results/
-         group without the legacy keys (they belong to solver_results/ now).
+         group without the legacy keys (they belong to solver_native_output/ now).
     """
     from coqui.dmft.io import update_impurity_results_from_chkpt
     chkpt = str(tmp_path / "old.h5")
     old = _results(7)
     old.update(mu_imp=0.25, G_iw=np.ones(2), Sigma_iw=np.ones(2), Pi_iw=np.ones(2), W_iw=np.ones(2),
-               Chi_iw=np.ones(2))
+               Chi_iw=np.ones(2), average_sign=0.9, alpha_check_ok=1)
     with HDFArchive(chkpt, 'w') as ar:
         ar.create_group('dmft')
         save_impurities(dmft_grp=ar['dmft'], impurity_results=[old], iteration=2)
         ar['dmft']['final_iter'] = 2
     res = {'gf_struct': [('up_0', 1)], 'mu_imp': 0.0, 'Sigma_infty': None}
     iteration = update_impurity_results_from_chkpt(impurity_results=[res], h5_filename=chkpt, iteration=-1)
-    assert iteration == 2 and res['mu_imp'] == 0.25 and res['average_sign'] == 7.0
-    assert not ({'G_iw', 'Sigma_iw', 'Pi_iw', 'W_iw', 'Chi_iw'} & set(res))
+    assert iteration == 2 and res['mu_imp'] == 0.25 and res['density'] == 1.0
+    assert not ({'G_iw', 'Sigma_iw', 'Pi_iw', 'W_iw', 'Chi_iw', 'average_sign', 'alpha_check_ok'} & set(res))
     with HDFArchive(str(tmp_path / "new.h5"), 'w') as ar:
         _write_impurity_results(h5_grp=ar, impurity_results=res)
     with HDFArchive(str(tmp_path / "new.h5"), 'r') as ar:

@@ -89,7 +89,7 @@ def save_impurity_results(impurity_results, dmft_chkpt, iteration=-1, impurity_i
         is ``impurity_index`` itself.
     solver_data : list of dict, optional
         Backend-native objects, one entry per impurity like ``impurity_results``, written to
-        ``impurity_{i}/solver_results`` (an empty entry removes the group, ``None`` skips it).
+        ``impurity_{i}/solver_native_output`` (an empty entry removes the group, ``None`` skips it).
     mark_final_iter : bool, optional
         Also set the restart marker ``dmft/final_iter`` to the written iteration. Only the
         GW+EDMFT loop (``DMFTState``) passes ``True``; a tool rewriting a stored iteration,
@@ -189,7 +189,7 @@ class DMFTState(object):
             'Sigma_iw_dc_data': None,
             'Pi_iw_dc_data': None
         } for imp in range(self.embedding['1e'].n_impurities) ]
-        # backend-native objects of the last solve, written to solver_results/ (never loaded back)
+        # backend-native objects of the last solve, written to solver_native_output/ (never loaded back)
         self.solver_data = [ {} for _ in range(self.embedding['1e'].n_impurities) ]
 
         #if verbal:
@@ -262,6 +262,8 @@ class DMFTState(object):
                 )
             gf_struct_2e = self.embedding['2e'].imp_block_structure[imp_idx]
             for blk_idx, (blk_name, blk_dim) in enumerate(gf_struct_2e):
+                if res.get('Pi_iw_data') is None:
+                    break                    # the checkpoint holds no polarization (non-density h_int)
                 assert res['Pi_iw_data'][blk_idx].shape[0] == nw_b_half, (
                     "Incompatible bosonic Matsubara mesh for the loaded impurity Pi"
                 )
@@ -295,7 +297,7 @@ class DMFTState(object):
     def save_impurity_results(self, dmft_chkpt, impurity_index):
         """
         Write ``impurity_results[impurity_index]`` to ``.../impurity_{i}/results`` and
-        ``solver_data[impurity_index]`` to ``.../impurity_{i}/solver_results`` of
+        ``solver_data[impurity_index]`` to ``.../impurity_{i}/solver_native_output`` of
         ``dmft/iter{iteration}`` of ``dmft_chkpt``. 
         """
         save_impurity_results(
@@ -380,6 +382,8 @@ class DMFTState(object):
                         raise KeyError(f"Missing key '{imp}' for impurity {imp_idx} during damping.")
                     if dc not in res:
                         raise KeyError(f"Missing key '{dc}' for impurity {imp_idx} during damping.")
+                    if res.get(imp) is None:
+                        continue             # no polarization from this backend: nothing to damp
                     _mix_into(res[imp], res[dc], mixing)
             return
         
@@ -395,6 +399,10 @@ class DMFTState(object):
             res = self.impurity_results[imp_idx]
             res_prev = impurity_results_prev[idx]
             for key in keys_to_damp:
+                if key in ('Pi_iw_data', 'Pi_iw_dc_data') and (res.get(key) is None or res_prev.get(key) is None):
+                    # an absent polarization (None, or not written to the checkpoint): a backend that
+                    # measured no density correlator (non-density h_int); nothing to damp
+                    continue
                 if key not in res or key not in res_prev:
                     raise KeyError(f"Missing key '{key}' for impurity {imp_idx} during damping.")
                 _mix_into(res[key], res_prev[key], mixing)

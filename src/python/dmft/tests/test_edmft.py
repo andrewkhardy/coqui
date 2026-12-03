@@ -166,8 +166,10 @@ def test_run_gw_edmft_one_iteration(downfold_inputs, mpi, tmp_path):
     Cases (each runs on its own copy of the fixture's GW checkpoint in tmp_path, so 2 reuses
     nothing from 1 and the fixture file is left untouched):
       1. Nested layout: the run completes; dmft/iter0/impurity_0/results holds Sigma_iw_data,
-         Pi_iw_data, mu_imp and density; impurity_results holds G_iw, Sigma_iw, Pi_iw, W_iw,
-         Chi_iw; inputs holds degenerate_blk, occupations_sab and screen_type.
+         Pi_iw_data, mu_imp and density and no backend diagnostic (average_sign);
+         solver_native_output holds G_iw, Sigma_iw, Pi_iw, W_iw, Chi_iw and the diagnostics
+         average_sign and average_order; inputs holds degenerate_blk, occupations_sab and
+         screen_type.
       2. Legacy flat layout (the same keys without the solver table): the run completes and
          writes the same result keys (the shim nested them).
     """
@@ -208,9 +210,11 @@ def test_run_gw_edmft_one_iteration(downfold_inputs, mpi, tmp_path):
         if mpi.root():
             with HDFArchive(chkpt, 'r') as ar:
                 imp = ar["dmft/iter0/impurity_0"]
-                for key in ("Sigma_iw_data", "Pi_iw_data", "mu_imp", "density", "average_sign"):
+                for key in ("Sigma_iw_data", "Pi_iw_data", "mu_imp", "density"):
                     assert key in imp["results"].keys(), (label, key)
-                assert set(imp["solver_results"].keys()) == {"G_iw", "Sigma_iw", "Pi_iw", "W_iw", "Chi_iw"}
+                assert "average_sign" not in imp["results"].keys(), label
+                assert {"G_iw", "Sigma_iw", "Pi_iw", "W_iw", "Chi_iw", "average_sign",
+                        "average_order"} <= set(imp["solver_native_output"].keys()), label
                 for key in ("degenerate_blk", "occupations_sab", "screen_type"):
                     assert key in imp["inputs"].keys(), (label, key)
         mpi.barrier()

@@ -17,7 +17,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==========================================================================
 """
-import os
 from copy import deepcopy
 import triqs.utility.mpi as mpi
 from h5 import HDFArchive
@@ -134,6 +133,7 @@ def convert_gw_edmft_params(gw_edmft_params: dict):
           "iter_alg": {"alg": "damping", "mixing": 0.4, "edmft_mixing": 0.2},
           "edmft": {
             "chkpt_h5": "./svo.dmft.h5",
+            "iaft": {"wmax": 10, "eps": 1e-10},     # DLR mesh of the impurity problem (optional)
             "impurity": {
               "init_imp_results": "dc",
               "solver": {
@@ -181,15 +181,16 @@ def convert_gw_edmft_params(gw_edmft_params: dict):
           }
         }
 
-    - ``gw`` is absent when ``gw_iter_per_loop == 0``. A top-level ``iaft`` lands in ``edmft``
-      (it is the impurity mesh); ``edmft.impurity`` is always a list, one block per impurity;
-      every other key of ``edmft`` and of the top level is copied through unchanged.
+    - ``gw`` is absent when ``gw_iter_per_loop == 0``. ``edmft.iaft`` is the DLR mesh of the impurity
+      problem and is copied through; a top-level ``iaft`` would describe the crystal mesh, which the
+      workflow reads from the GW checkpoint, so it is dropped with a warning; ``edmft.impurity`` is
+      always a list, one block per impurity; every other key of ``edmft`` and of the top level is
+      copied through unchanged.
     
     - With ``edmft_iter_per_loop == 0`` and ``gw_iter_per_loop == 1``, ``niter`` and
       ``gw_iter_per_loop`` are swapped so that the GW-only run still writes the ``embed`` data.
     
-    - ``restart = False`` is not implemented and the GW checkpoint ``{outdir}/{prefix}.mbpt.h5``
-      must exist; both are errors here, before anything runs.
+    - ``restart = False`` is not implemented and is an error here, before anything runs.
     """
     gw_edmft_group = deepcopy(gw_edmft_params)
 
@@ -235,12 +236,6 @@ def convert_gw_edmft_params(gw_edmft_params: dict):
             "Starting the GW+EDMFT workflow from scratch (restart=False) is not implemented yet. " \
             "Set restart=True (i.e. current default) to start from a previous checkpoint."
         )
-    coqui_chkpt_h5 = outdir + "/" + prefix + ".mbpt.h5"
-    if not os.path.exists(coqui_chkpt_h5):
-        raise FileNotFoundError(
-            f"The GW checkpoint {coqui_chkpt_h5} is missing. A valid GW checkpoint file is necessary to initialize the GW+EDMFT workflow."
-        )
-
     iter_params = gw_edmft_group.pop('iter_alg', {"alg": "damping", "mixing": 0.3})
     if iter_params['alg'] != 'damping':
         raise NotImplementedError(
@@ -289,9 +284,12 @@ def convert_gw_edmft_params(gw_edmft_params: dict):
         'chkpt_h5': edmft_section.pop('chkpt_h5', outdir+"/"+prefix+".mbpt.h5")
     }
 
-    # a top-level 'iaft' is the impurity mesh, so it belongs to the EDMFT section
+    # a top-level 'iaft' describes the crystal (GW-level) mesh, which the workflow reads from the GW
+    # checkpoint; the mesh of the impurity problem is 'edmft.iaft'
     if 'iaft' in gw_edmft_group:
-        gw_edmft_params['edmft']['iaft'] = gw_edmft_group.pop('iaft')
+        gw_edmft_group.pop('iaft')
+        app_log(1, " [WARNING] the top-level 'iaft' table is ignored: the GW-level mesh is read from the\n"
+                   "  GW checkpoint. The DLR mesh of the impurity problem is 'edmft.iaft'.\n")
 
     # One block per impurity (a single dict is one impurity), in the nested layout
     if 'impurity' in edmft_section:
@@ -356,9 +354,9 @@ def save_impurities(dmft_grp, *, impurity_results=None, impurity_inputs=None, so
       ``orbital_occupations``, ``density``) and what the loop adds to them (``mu_imp``, the
       double-counting terms, ``convergence``); written from ``impurity_results`` and loaded back
       on restart.
-    - ``solver_results/``: the backend-native objects of the solve (for CT-SEG, the TRIQS
-      containers); written from ``solver_data``, replaced as a whole on every write, and never
-      loaded back.
+    - ``solver_native_output/``: what is specific to the backend, its native objects (for CT-SEG, the
+      TRIQS containers) and its diagnostics (average sign, perturbation order, ...); written
+      from ``solver_data``, replaced as a whole on every write, and never loaded back.
 
     The three lists are indexed alike, one entry per impurity, and `impurity_index` selects the
     same entry of each.
@@ -372,7 +370,7 @@ def save_impurities(dmft_grp, *, impurity_results=None, impurity_inputs=None, so
     impurity_inputs : list of dict, optional
         One dict per impurity, for ``inputs/``.
     solver_data : list of dict, optional
-        One dict per impurity, for ``solver_results/``. An entry that is an empty dict removes
+        One dict per impurity, for ``solver_native_output/``. An entry that is an empty dict removes
         the subgroup of its impurity; an entry that is ``None`` leaves it untouched.
     impurity_index : int, optional
         The entry of the lists (`impurity_results`, `impurity_inputs`, `solver_data`) to save.
@@ -450,7 +448,7 @@ def save_impurities(dmft_grp, *, impurity_results=None, impurity_inputs=None, so
         if impurity_inputs is not None:
             _write_impurity_inputs(imp_grp, impurity_inputs[imp_i])
         if solver_data is not None and solver_data[imp_i] is not None:
-            _write_solver_results(imp_grp, solver_data[imp_i])
+            _write_solver_native_output(imp_grp, solver_data[imp_i])
 
     return iteration
 
@@ -461,8 +459,10 @@ _REQUIRED_RESULT_KEYS = ('Sigma_infty', 'Sigma_iw_data', 'G_iw_data', 'orbital_o
 
 def _write_impurity_results(h5_grp, impurity_results):
     """
-    Write impurity results to ``results/`` of ``h5_grp``: every key whose value is not None
-    (h5 cannot store None). The arrays of the solver contract are required.
+    Update ``results/`` of ``h5_grp`` with impurity results, key by key: a key of the dict
+    replaces the stored one, a key whose value is None is removed from the group (h5 cannot
+    store None, and a stored value would belong to another solve), and a stored key the dict
+    does not name is kept. The arrays of the solver contract are required.
     """
     if "results" not in h5_grp.keys():
         h5_grp.create_group("results")
@@ -473,19 +473,21 @@ def _write_impurity_results(h5_grp, impurity_results):
     for key, value in impurity_results.items():
         if value is not None:
             res_grp[key] = value
+        elif key in res_grp.keys():
+            del res_grp[key]
 
 
-def _write_solver_results(h5_grp, solver_data):
+def _write_solver_native_output(h5_grp, solver_data):
     """
-    Replace ``solver_results/`` of ``h5_grp`` (an impurity group) with the backend-native
+    Replace ``solver_native_output/`` of ``h5_grp`` (an impurity group) with the backend-native
     objects of ``solver_data``; an empty dict removes the group.
     """
-    if "solver_results" in h5_grp.keys():
-        del h5_grp["solver_results"]
+    if "solver_native_output" in h5_grp.keys():
+        del h5_grp["solver_native_output"]
     if not solver_data:
         return
-    h5_grp.create_group("solver_results")
-    grp = h5_grp["solver_results"]
+    h5_grp.create_group("solver_native_output")
+    grp = h5_grp["solver_native_output"]
     for key, value in solver_data.items():
         grp[key] = value
 
@@ -611,8 +613,15 @@ def read_impurity_chkpt(h5_filename, iteration=-1, *, read="both", impurity_indi
 
 
 # TRIQS solver objects that CT-SEG wrote under results/ before the impurity-solver interface;
-# they belong to solver_results/ now and are never loaded back into Res.
+# they belong to solver_native_output/ now and are never loaded back into Res.
 _LEGACY_SOLVER_RESULT_KEYS = ('G_iw', 'Sigma_iw', 'Pi_iw', 'W_iw', 'Chi_iw')
+# Backend diagnostics that checkpoints may hold under results/; they belong to solver_native_output/
+# and are never loaded back into Res, where they would be written into every later iteration.
+_LEGACY_DIAGNOSTIC_KEYS = (
+    'average_sign', 'average_order', 'restarted_from_config', 'warmup_trace', 'config_source_iter',
+    'alpha_centers', 'alpha_deltas', 'alpha_occupation_centered', 'alpha_check_ok', 'alpha_max_offset',
+    'max_cond', 'n_iw', 'kernel_error', 'kernel_shift_error', 'kernel_mirror_mismatch',
+    'n_stochastic_dyn_vertex_types', 'q0_mismatch', 'auto_corr_time')
 
 
 def update_impurity_results_from_chkpt(impurity_results, h5_filename, iteration=-1):
@@ -682,9 +691,10 @@ def update_impurity_results_from_chkpt(impurity_results, h5_filename, iteration=
                 legacy = sorted(set(loaded) & set(_LEGACY_SOLVER_RESULT_KEYS))
                 if legacy:
                     app_log(1, f"Checkpoint impurity {imp_index}: the solver objects {legacy} under "
-                               f"results/ belong to solver_results/ since the impurity-solver\n"
+                               f"results/ belong to solver_native_output/ since the impurity-solver\n"
                                f"  interface; they are not loaded (the native arrays are).\n")
-                res_tmp.update({key: value for key, value in loaded.items() if key not in legacy})
+                res_tmp.update({key: value for key, value in loaded.items()
+                                if key not in legacy and key not in _LEGACY_DIAGNOSTIC_KEYS})
                 res_tmp = mpi.bcast(res_tmp)
                 res.update(res_tmp)
     else:
