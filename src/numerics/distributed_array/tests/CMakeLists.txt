@@ -34,4 +34,3 @@ target_link_libraries(test_${TEST_ID} PRIVATE catch_main utils nda_c h5_c)
 endif(ENABLE_SLATE)
 
 add_mpi_unit_test(test_${TEST_ID} "${PROJECT_UNIT_TEST_DIR}/test_${TEST_ID}" ${CTEST_NPROC})
-set_tests_properties(test_${TEST_ID} PROPERTIES WORKING_DIRECTORY ${PROJECT_UNIT_TEST_DIR})
