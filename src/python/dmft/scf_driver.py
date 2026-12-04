@@ -25,8 +25,7 @@ examples/python_interface/dmft/gw_edmft/gw_edmft.py, for any number of impuritie
 import inspect
 import triqs_modest as M
 
-from coqui.dmft.impurity import (hybridization, bosonic_weiss, D0_iw, densities, self_energy, polarization,
-                                 match_density)
+from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
 from coqui.dmft.triqs_utils import make_density_density
 
 
@@ -44,10 +43,8 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
     (``triqs_modest.analyze_degenerate_blocks``), density-density h_int (``make_density_density``), the impurity density
     matched to G_loc's when ``solve_density`` is given (density solves at 1/20 of ``n_cycles``, each
     search starting from the last one's mu and dN/dmu), and ``solve_generic(Delta, E_imp, h_int,
-    D0_iw, **solver_params)``. A ``solve_generic`` that takes ``chi_ops`` and ``dlr`` (CT-HYB) is
-    run in DLR mode with the density correlator and F measured, which Pi and Sigma = F G^-1 need;
-    any other (CT-SEG) returns its results fitted onto the lattice's DLR meshes (``dlr_wmax``,
-    ``dlr_eps``), whose nodes ``Lattice.embed`` combines with G_loc's and U's.
+    D0_iw, **solver_params)``, whose results (``Sigma_dynamic``, ``Sigma_HartreeFock``, ``Pi_iw``) are on the
+    lattice's DLR meshes: CT-HYB in DLR mode (``dlr=True``), CT-SEG on the DLR mesh of its Delta.
 
     Parameters
     ----------
@@ -68,7 +65,7 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
     if "D0_iw" not in accepts:
         raise TypeError("run_gw_edmft: this solve_generic takes no retarded interaction (D0_iw), which "
                         "GW+EDMFT needs")
-    cthyb_dlr = "chi_ops" in accepts and "dlr" in accepts
+    extra = dict(dlr=True) if "dlr" in accepts else {}     # CT-HYB in DLR mode; CT-SEG takes Delta's DLR mesh
     search = dict(solver_params, n_cycles=max(1, solver_params.get("n_cycles", 20) // 20))
     mu = [(0.0, None)] * gw.E.n_impurities
     Sigma, Pi = gw.start()
@@ -85,10 +82,8 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
                 Eimp, mu_i, slope = match_density(solve_density, Delta, Eimp, h, D0, Gloc, mu0=mu[i][0],
                                                   dn_dmu=mu[i][1], **search)
                 mu[i] = (mu_i, slope)
-            extra = dict(chi_ops=densities(Gloc), dlr=True, measure_F_tau=True, measure_density_matrix=True) \
-                if cthyb_dlr else dict(dlr_wmax=gw.mesh_f.w_max, dlr_eps=gw.mesh_f.eps)
             res = solve_generic(Delta, Eimp, h, D0_iw=D0, **extra, **solver_params)
-            Sigma[i], Pi[i] = self_energy(res, h, D0), polarization(res, U[i], V)
+            Sigma[i], Pi[i] = self_energy(res), polarization(res, U[i], V)
         Sigma, Pi = gw.embed(Sigma, Pi, U)
         gw.solve()
     return Sigma, Pi

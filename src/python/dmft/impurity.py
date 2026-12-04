@@ -25,18 +25,17 @@ Every function works on TRIQS containers on the impurity DLR meshes (``Lattice.m
 ``Lattice.mesh_b``): G_loc, Sigma and Delta are ``BlockGf`` on the fermionic mesh with the block
 structure of the embedding, and the interactions are product-basis tensors
 ``A[a, b, c, d] <-> c^dag_b c^dag_c c_d c_a`` on the orbitals of the impurity (the order of the
-``up`` blocks), as ``Gf`` of target ``(n, n, n, n)`` on the bosonic mesh. Pi and chi are
-density-density, ``Gf`` of target ``(n, n)``, summed over spin (``N_a = n_a,up + n_a,dn``).
+``up`` blocks), as ``Gf`` of target ``(n, n, n, n)`` on the bosonic mesh. Pi is density-density, ``Gf`` of
+target ``(n, n)``, of the orbital charges ``N_a = n_a,up + n_a,dn``.
 """
 import numpy as np
 from triqs.gfs import Gf, BlockGf, Block2Gf, make_gf_dlr, make_gf_dlr_imtime
-from triqs.operators import c, c_dag, n
 import triqs_modest as M
 
 from coqui import app_log
 from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
                               dynamic_4idx_u_to_dd_basis)
-from coqui.dmft.triqs_utils import get_c_to_solver_mapping, _outside_density_density
+from coqui.dmft.triqs_utils import _outside_density_density
 from coqui.dmft.bath_fit import causal_guard
 
 # G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
@@ -164,104 +163,18 @@ def D0_iw(U, Gloc, screen_j=False):
     return Block2Gf(names, names, blocks)
 
 
-def densities(Gloc):
-    r"""The spin-summed orbital densities :math:`N_a = n_{a\uparrow} + n_{a\downarrow}` (the ``chi_ops``
-    whose correlator gives Pi), in the orbital order of the product basis."""
-    c2s = get_c_to_solver_mapping(gf_struct_of(Gloc))
-    norb = sum(1 for spin, _ in c2s if spin == "up")
-    return [n(*c2s[("up", a)]) + n(*c2s[("down", a)]) for a in range(norb)]
-
-
-def _node(mesh, index):
-    """Position of the Matsubara index ``index`` in a DLR mesh."""
-    return next(k for k, w in enumerate(mesh) if w.index == index)
-
-
-def _sigma_infty(rho, h_int, D0):
-    r"""
-    The static impurity self-energy per block: Hartree-Fock of the solved h_int with the block
-    density matrices, plus the Hartree term of the retarded interaction at nu = 0,
-    :math:`\Sigma^{\infty}_{aa} \mathrel{+}= \sum_b D_{ab}(\nu = 0) \langle n_b \rangle` (its diagonal kept, as CT-SEG's and
-    CT-HYB's analytic Hartree-Fock).
-
-    ``rho`` is ``{block: rho[a, a'] = <c^dag_a' c_a>}``.
-    """
-    names = list(rho)
-    sig = {bl: np.zeros(r.shape, dtype=complex) for bl, r in rho.items()}
-
-    def ev(x, y):                                      # <c^dag_x c_y>
-        return rho[x[0]][y[1], x[1]] if x[0] == y[0] else 0.0
-
-    def add(x, y, value):                              # coefficient of c^dag_x c_y
-        if x[0] == y[0]:
-            sig[x[0]][x[1], y[1]] += value
-
-    for monomial, coef in h_int:
-        if len(monomial) != 4 or [dag for dag, _ in monomial] != [True, True, False, False]:
-            raise ValueError(f"impurity::_sigma_infty: h_int term {monomial} is not of the form c+ c+ c c")
-        i, j, k, l = [(bl, int(a)) for _, (bl, a) in monomial]
-        add(i, l, coef * ev(j, k))
-        add(j, k, coef * ev(i, l))
-        add(i, k, -coef * ev(j, l))
-        add(j, l, -coef * ev(i, k))
-    if D0 is not None:
-        k0 = _node(D0[names[0], names[0]].mesh, 0)
-        for b1 in names:
-            hartree = sum(D0[b1, b2].data[k0].real @ np.diag(rho[b2]).real for b2 in names)
-            sig[b1][np.diag_indices(len(hartree))] += hartree
-    return [sig[bl] for bl in names]
-
-
-def self_energy(res, h_int, D0):
-    r"""
-    The impurity self-energy of a solve, split as Sigma = Sigma_dynamic + Sigma_static.
-
-    CT-SEG and CT-INT return the split (``Sigma_dynamic``, ``Sigma_HartreeFock``). CT-HYB in DLR
-    mode returns :math:`\Sigma = F G^{-1}` on the DLR nodes, its 1/iw moment of F held at the exact
-    :math:`\Sigma(i\omega\to\infty)`; that limit, :math:`\Sigma_\infty` = Hartree-Fock of h_int + Hartree of
-    D0(nu = 0) on the measured density matrix, is subtracted here.
-
-    Parameters
-    ----------
-    res : triqs.solver_utils.SolverResults
-        The result of ``solve_generic`` (CT-HYB: ``dlr=True, measure_F_tau=True,
-        measure_density_matrix=True``).
-    h_int : Operator
-        The static interaction of the solve.
-    D0 : Block2Gf or None
-        The retarded interaction of the solve.
-
-    Returns
-    -------
-    (BlockGf, list of ndarray)
-    """
-    if res.Sigma_HartreeFock is not None:
-        return res.Sigma_dynamic, [np.asarray(s, dtype=complex) for s in res.Sigma_HartreeFock]
-    S = res.Solver
-    rho = {bl: np.array([[S.expectation(c_dag(bl, b) * c(bl, a)) for b in range(size)] for a in range(size)])
-           for bl, size in S.gf_struct}
-    Sigma_static = _sigma_infty(rho, h_int, D0)
-    Sigma_dynamic = S.Sigma_iw.copy()
-    for (bl, g), s in zip(Sigma_dynamic, Sigma_static):
-        g.data[:] -= s
-    return Sigma_dynamic, Sigma_static
+def self_energy(res):
+    """The impurity self-energy of a ``solve_generic`` result, split as (``Sigma_dynamic``, ``Sigma_HartreeFock``):
+    the dynamic part and Sigma(i w -> infty), on the fermionic DLR mesh."""
+    return res.Sigma_dynamic, [np.asarray(s, dtype=complex) for s in res.Sigma_HartreeFock]
 
 
 def polarization(res, U, V):
     r"""
-    The impurity polarization from the measured density correlator.
-
-    .. math::
-        \chi_{ab}(i\nu) = \int_0^\beta e^{i\nu\tau} \langle N_a(\tau) N_b(0)\rangle
-                          - \beta \langle N_a\rangle\langle N_b\rangle \delta_{\nu 0},
-        \qquad
-        \Pi_{imp}(i\nu) = \chi(i\nu)\,[U'(i\nu)\chi(i\nu) - 1]^{-1},
-
-    with :math:`U'_{ab} = (V + U)_{aabb}`, the opposite-spin density-density interaction
-    (W_imp = U' - U' chi U'). CT-SEG returns this Pi itself (``Pi_iw``); for CT-HYB, chi is the
-    ``chiAB_dlr`` of ``chi_ops=densities(Gloc)``, evaluated at U's nodes, symmetrized and real.
-    Guarded (``bath_fit.causal_guard``): Pi must be causal and max eig(U' chi) < 1 at every node,
-    else it is projected.
+    The impurity polarization of a ``solve_generic`` result, ``Pi_iw``: density-density, on U's mesh,
+    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``). Guarded
+    (``bath_fit.causal_guard``): Pi must be causal and max eig(U' chi) < 1 at every node, with
+    :math:`U'_{ab} = (V + U)_{aabb}`, else it is projected.
 
     Parameters
     ----------
@@ -287,24 +200,7 @@ def polarization(res, U, V):
                   for k in range(len(P.data)))
         return max(0.0, eig - 1.0 + 2e-5)
 
-    if res.Pi_iw is not None:
-        return causal_guard(res.Pi_iw, "Pi_imp", u_chi_excess)
-    S = res.Solver
-    occ = np.array([S.expectation(op) for op in densities(S.G_iw)]).real
-    Pi = Gf(mesh=U.mesh, target_shape=(nb, nb))
-    k0 = _node(U.mesh, 0)
-    beta = U.mesh.beta
-    for k, w in enumerate(U.mesh):
-        chi = np.asarray(S.chiAB_dlr(w.value))
-        if k == k0:
-            chi = chi - beta * np.outer(occ, occ)
-        chi = 0.5 * (chi + chi.T).real
-        X = u_prime(k) @ chi - np.eye(nb)
-        cond = np.linalg.cond(X)
-        if cond > 20:
-            app_log(1, f"WARNING: Large condition number for [U(w) * Chi(w) - I] = {cond} at n = {w.index}.")
-        Pi.data[k] = chi @ np.linalg.pinv(X)
-    return causal_guard(Pi, "Pi_imp", u_chi_excess)
+    return causal_guard(res.Pi_iw, "Pi_imp", u_chi_excess)
 
 
 def _total_density(S):

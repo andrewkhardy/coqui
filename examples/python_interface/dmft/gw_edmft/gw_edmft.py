@@ -14,8 +14,7 @@ Cost: not measured yet; n_cycles is per MPI rank, and CT-HYB dominates each cycl
 """
 import coqui, coqui.dmft as cd, triqs_modest as M
 from triqs_cthyb.solve_generic import solve_generic, solve_density
-# from triqs_ctseg.solve_generic import solve_generic, solve_density   # CT-SEG: drop the cthyb-only
-#   arguments (chi_ops, dlr, measure_*): it returns Sigma_dynamic, Sigma_HartreeFock and Pi_iw itself
+# from triqs_ctseg.solve_generic import solve_generic, solve_density   # CT-SEG: drop dlr=True below
 
 svo = coqui.TEST_INPUT_DIR + "qe/svo_kp222_nbnd40/"
 mf = coqui.make_mf(coqui.MpiHandler(), params={"prefix": "svo", "outdir": svo + "out", "nbnd": 40}, mf_type="qe")
@@ -41,9 +40,8 @@ for it in range(5):
         D0 = cd.D0_iw(U[i], Gloc)
         Eimp, *mu = cd.match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, mu0=mu[0], dn_dmu=mu[1],
                                      **search)                                    # N_imp = N_loc
-        res = solve_generic(Delta, Eimp, h_int, D0, chi_ops=cd.densities(Gloc), dlr=True,
-                            measure_F_tau=True, measure_density_matrix=True, **qmc)
-        Sigma[i], Pi[i] = cd.self_energy(res, h_int, D0), cd.polarization(res, U[i], V)
+        res = solve_generic(Delta, Eimp, h_int, D0, dlr=True, **qmc)  # Sigma_dynamic, Sigma_HartreeFock, Pi_iw
+        Sigma[i], Pi[i] = cd.self_energy(res), cd.polarization(res, U[i], V)
     Sigma, Pi = gw.embed(Sigma, Pi, U)                # Sigma_imp - Sigma_DC, Pi_imp - Pi_DC -> lattice
     gw.solve()                                        # one GW iteration with them embedded
 # the same loop as one call: cd.run_gw_edmft(gw, solve_generic, 5, solve_density=solve_density, **qmc)

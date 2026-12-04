@@ -10,10 +10,9 @@ pytest.importorskip("triqs_modest", reason="triqs_modest is required for dmft te
 
 from triqs.gfs import Gf, BlockGf, MeshDLRImFreq, make_gf_dlr
 from triqs.operators import n
-from triqs.solver_utils import SolverResults
+from triqs.solver_utils import SolverResults, polarization as charge_polarization
 
-from coqui.dmft.impurity import (hybridization, bosonic_weiss, D0_iw, densities, self_energy, polarization,
-                                 match_density, _sigma_infty)
+from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater
 from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
@@ -208,12 +207,11 @@ def test_builders_su2():
     assert breaks(make_density_density(names, dims, V)) > 1e-3
 
 
-def test_h_int_densities_and_d0():
-    """One orbital: the density-density h_int is U n_up n_dn; N_0 = n_up + n_dn; D0_iw's blocks are U[a, a, b, b]."""
+def test_h_int_and_d0():
+    """One orbital: the density-density h_int is U n_up n_dn; D0_iw's blocks are U[a, a, b, b]."""
     G1 = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
     V = np.full((1, 1, 1, 1), 3.0)
     assert (make_density_density(["up", "down"], [1], V) - 3.0 * n("up_0", 0) * n("down_0", 0)).is_zero()
-    assert (densities(G1)[0] - n("up_0", 0) - n("down_0", 0)).is_zero()
     G2 = BlockGf(mesh=MESH_F, gf_struct=GF_STRUCT)
     U = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))
     dd = screening([[0.4, 0.1], [0.1, 0.3]], 1.5)
@@ -225,41 +223,25 @@ def test_h_int_densities_and_d0():
         assert np.allclose(D0[b1, b2].data, dd.real)
 
 
-def test_sigma_infty_and_self_energy_passthrough():
-    """Sigma_infty of U n_up n_dn + D0(0) on n = (n_up, n_dn): Sigma_up = (U + D0(0)) n_dn + D0(0) n_up
-    (the D0 diagonal kept); CT-SEG/CT-INT results pass through as (Sigma_dynamic, Sigma_HartreeFock)."""
+def test_self_energy_passthrough():
+    """The solver's split passes through as (Sigma_dynamic, Sigma_HartreeFock)."""
     G1 = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
-    U = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
-    U.data[:, 0, 0, 0, 0] = screening([[0.5]], 1.0)[:, 0, 0]
-    D0 = D0_iw(U, G1)
-    d0 = -0.5 * 2 / 1.0
-    rho = {"up_0": np.array([[0.3]]), "down_0": np.array([[0.6]])}
-    sig = _sigma_infty(rho, 2.0 * n("up_0", 0) * n("down_0", 0), D0)
-    assert np.isclose(sig[0][0, 0], 2.0 * 0.6 + d0 * (0.3 + 0.6))
-    assert np.isclose(sig[1][0, 0], 2.0 * 0.3 + d0 * (0.3 + 0.6))
     res = SolverResults(Sigma_dynamic=G1, Sigma_HartreeFock=[np.eye(1), 2 * np.eye(1)])
-    dyn, stat = self_energy(res, None, None)
+    dyn, stat = self_energy(res)
     assert dyn is G1 and np.allclose(stat[1], 2.0)
 
 
-class _Chi:
-    """A CT-HYB Solver stub: chiAB_dlr of a scalar screening chi, zero occupations."""
-    def __init__(self, chi):
-        g = Gf(mesh=MESH_B, target_shape=(1, 1))
-        g.data[:] = chi
-        self.chiAB_dlr = make_gf_dlr(g)
-        self.G_iw = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
-
-    def expectation(self, op):
-        return 0.0
-
-
 def test_polarization_dyson():
-    """Pi = chi (U' chi - 1)^-1 with U' = (V + U)[a, a, b, b], here -chi / (1 - 0.1 chi); causal, so unguarded."""
-    chi = -screening([[0.8]], 1.0)
+    """triqs.solver_utils.polarization is chi (U' chi - 1)^-1, here -chi / (1 - 0.1 chi); the causal result passes
+    the guard of polarization unchanged."""
+    chi = Gf(mesh=MESH_B, target_shape=(1, 1))
+    chi.data[:] = -screening([[0.8]], 1.0)
+    Up = chi.copy()
+    Up.data[:] = 0.1
+    Pi = charge_polarization(chi, Up)
+    assert np.allclose(Pi.data[:, 0, 0], -chi.data[:, 0, 0] / (1 - 0.1 * chi.data[:, 0, 0]), atol=1e-8)
     U = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
-    Pi = polarization(SolverResults(Solver=_Chi(chi)), U, np.full((1, 1, 1, 1), 0.1))
-    assert np.allclose(Pi.data[:, 0, 0], -chi[:, 0, 0] / (1 - 0.1 * chi[:, 0, 0]), atol=1e-8)
+    assert polarization(SolverResults(Pi_iw=Pi), U, np.full((1, 1, 1, 1), 0.1)) is Pi
 
 
 def test_causality_guard():
