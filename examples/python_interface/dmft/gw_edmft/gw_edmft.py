@@ -25,6 +25,9 @@ E = M.make_embedding(obe.C_space)
 gw = cd.Lattice(thc, obe, E, prefix="svo", dlr_wmax=5.0, dlr_eps=1e-10)
 qmc = {"n_cycles": 20000, "random_seed": 1234}       # per rank; warmup and cycle length are automatic
 
+search = dict(qmc, n_cycles=1000)                     # the impurity mu search's density solves
+mu = (0.0, None)                                      # (mu_imp, dN/dmu) of the last search: the next one starts there
+
 Sigma, Pi = gw.start()                                # local GW: Sigma_imp = Sigma_DC, Pi_imp = Pi_DC
 for it in range(5):
     U = []
@@ -34,7 +37,8 @@ for it in range(5):
         Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
         U.append(cd.bosonic_weiss(Wloc, V, Pi[i]))       # Weiss^-1 = Wloc^-1 + Pi_imp; U = Weiss - V
         h_int, D0 = cd.h_int(V, Gloc), cd.D0_iw(U[i], Gloc)
-        Eimp = cd.match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, **qmc)   # N_imp = N_loc
+        Eimp, *mu = cd.match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, mu0=mu[0], dn_dmu=mu[1],
+                                     **search)                                    # N_imp = N_loc
         res = solve_generic(Delta, Eimp, h_int, D0, chi_ops=cd.densities(Gloc), dlr=True,
                             measure_F_tau=True, measure_density_matrix=True, **qmc)
         Sigma[i], Pi[i] = cd.self_energy(res, h_int, D0), cd.polarization(res, U[i], V)

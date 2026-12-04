@@ -116,7 +116,8 @@ def test_downfolded_wloc_is_causal(downfold_inputs):
 def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     """One GW+EDMFT cycle (run_gw_edmft, CT-HYB at a tiny budget) on a copy of the SrVO3 GW checkpoint
     writes dmft/iter0/impurity_0/results with Sigma_imp, Pi_imp, their double counting and the
-    convergence record, and dmft/final_iter = 0; a second Lattice on the same checkpoint restarts
+    convergence record (diff_w included), the impurity problem (G_loc, G0, U, W_loc - V, V) beside it, and
+    dmft/final_iter = 0; a second Lattice on the same checkpoint restarts
     at iteration 1."""
     if downfold_inputs["basis"] != "dlr":
         pytest.skip("one basis is enough for the end-to-end check")
@@ -147,6 +148,9 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
             for key in ("Sigma_infty", "Sigma_iw_data", "Pi_iw_data", "Sigma_infty_dc", "Sigma_iw_dc_data",
                         "Pi_iw_dc_data", "convergence", "density"):
                 assert key in res.keys(), key
+            assert res["convergence"][5] >= 0                     # |W_loc - W_imp| is computed
+            problem = ar["dmft/iter0/impurity_0/problem"]
+            assert set(problem.keys()) == {"Gloc", "G0", "U", "Wloc", "V"}
     mpi.barrier()
     restarted = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10)
     restarted.start()

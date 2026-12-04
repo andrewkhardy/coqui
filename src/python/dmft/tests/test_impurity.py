@@ -13,8 +13,8 @@ from triqs.operators import n
 from triqs.solver_utils import SolverResults
 
 from coqui.dmft.impurity import (hybridization, bosonic_weiss, h_int, D0_iw, densities, self_energy,
-                                 polarization, _sigma_infty)
-from coqui.dmft.weiss import compute_weiss_boson_w
+                                 polarization, match_density, _sigma_infty)
+from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
 from coqui.dmft.triqs_utils import eval_on_points
 
@@ -69,6 +69,72 @@ def test_bosonic_weiss_formula():
     Pi = Gf(mesh=MESH_B, target_shape=(1, 1))
     out = bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)
     assert np.allclose(out.data, Wloc.data)
+
+
+def test_bosonic_weiss_full_pi():
+    """A product-basis Pi equal to a density-density one put in the product basis gives the same U."""
+    V = density_density_to_product_basis(np.array([[2.0, 1.0], [1.0, 2.0]]))
+    Wloc = Gf(mesh=MESH_B, target_shape=(2,) * 4)
+    Wloc.data[:] = density_density_to_product_basis(screening([[0.5, 0.2], [0.2, 0.4]], 1.0))
+    Pi_dd = Gf(mesh=MESH_B, target_shape=(2, 2))
+    Pi_dd.data[:] = screening([[0.03, 0.01], [0.01, 0.02]], 1.0)
+    Pi_pb = Gf(mesh=MESH_B, target_shape=(2,) * 4)
+    Pi_pb.data[:] = density_density_to_product_basis(Pi_dd.data)
+    assert np.allclose(bosonic_weiss(Wloc, V, Pi_dd).data, bosonic_weiss(Wloc, V, Pi_pb).data)
+
+
+class _Embedding:
+    """One impurity spanning the correlated space in its own order: embed is the identity."""
+    n_impurities = 1
+
+    def embed(self, per_impurity):
+        return per_impurity[0]
+
+
+def test_embed_impurities_full_and_density_pi():
+    """A full Pi passes through as it is; a density-density one comes back in the product basis."""
+    rng = np.random.default_rng(7)
+    E = _Embedding()
+    base = {"gf_struct": GF_STRUCT, "Sigma_iw_data": [np.zeros((3, 2, 2))] * 2, "Sigma_iw_dc_data": [np.zeros((3, 2, 2))] * 2,
+            "Sigma_infty": [np.zeros((2, 2))] * 2, "Sigma_infty_dc": [np.zeros((2, 2))] * 2}
+    full = [rng.random((3,) + (2,) * 4) for _ in range(2)]
+    _, _, pi = embed_impurities(E, E, [dict(base, Pi_iw_data=[full[0]], Pi_iw_dc_data=[full[1]])])
+    assert np.array_equal(pi["imp"], full[0]) and np.array_equal(pi["dc"], full[1])
+    dd = rng.random((3, 2, 2))
+    _, _, pi = embed_impurities(E, E, [dict(base, Pi_iw_data=[dd], Pi_iw_dc_data=[dd])])
+    assert np.allclose(pi["imp"], density_density_to_product_basis(dd))
+
+
+class _Density:
+    """solve_density stub: N(mu) = 2 + 3 mu, counted."""
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, Delta, Eimp, h_int, D0, **params):
+        self.calls += 1
+        mu = -Eimp[0][0, 0]
+        occ = (2.0 + 3.0 * mu) / 2
+        return SolverResults(Solver=type("S", (), {"orbital_occupations": {"up_0": np.eye(1) * occ, "down_0": np.eye(1) * occ}})())
+
+
+def test_match_density_warm_start():
+    """N_loc = 1.4 needs mu = -0.2: from 0 the search brackets and returns dN/dmu = 3; started from the previous
+    search's slope it brackets at once (the 1.5x first step) and closes on the third solve; from the answer, one."""
+    G = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+    for _, g in G:
+        for k, w in enumerate(MESH_F):
+            g.data[k] = 1 / (complex(w) - 0.3) * np.eye(1)
+    target = sum(np.trace(r).real for r in make_gf_dlr(G).density().values())
+    E = [np.zeros((1, 1)), np.zeros((1, 1))]
+    f = _Density()
+    levels, mu, slope = match_density(f, None, E, None, None, G, tolerance=1e-6)
+    assert np.isclose(mu, (target - 2) / 3, atol=1e-6) and np.isclose(slope, 3.0) and np.isclose(levels[0][0, 0], -mu)
+    f.calls = 0
+    _, mu2, _ = match_density(f, None, E, None, None, G, tolerance=1e-6, mu0=0.1, dn_dmu=3.0)
+    assert np.isclose(mu2, mu, atol=1e-6) and f.calls == 3
+    f.calls = 0
+    _, _, s = match_density(f, None, E, None, None, G, tolerance=1e-6, mu0=mu, dn_dmu=2.5)
+    assert f.calls == 1 and s == 2.5
 
 
 def test_h_int_densities_and_d0():

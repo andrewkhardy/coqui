@@ -90,6 +90,12 @@ class Lattice:
     chkpt_h5 : str, optional
         Where the impurity terms are written each iteration (``dmft/iter{n}/impurity_{i}/results``)
         and read back by ``start``. Default: the GW checkpoint.
+    interaction : {"density", "full"}
+        What the impurity solve keeps of the interaction, and so the kind of Pi it returns: the
+        density-density part (``h_int(kind="density")``, ``D0_iw``; Pi of target ``(n, n)``) or every
+        element (Pi of target ``(n, n, n, n)``, product basis; one impurity spanning the correlated
+        space in its own order). The starting Pi and the double counting are of the same kind.
+        Default ``"density"``.
     screen_type : {"gw_edmft", "gw_edmft_density", "rpa"}
         The lattice polarization: GW's with Pi_imp - Pi_DC embedded (``"gw_edmft"``, its
         density-density part for ``"gw_edmft_density"``), or the RPA one (``"rpa"``: nothing
@@ -109,10 +115,13 @@ class Lattice:
     """
 
     def __init__(self, thc, obe, E, *, prefix="coqui", outdir="./", chkpt_h5=None,
-                 screen_type="gw_edmft", div_treatment="gygi", corr_only=True,
+                 interaction="density", screen_type="gw_edmft", div_treatment="gygi", corr_only=True,
                  mixing=0.3, gw_mixing=None, dlr_wmax=None, dlr_eps=None):
         if screen_type not in ("gw_edmft", "gw_edmft_density", "rpa"):
             raise ValueError(f"Lattice: screen_type must be gw_edmft, gw_edmft_density or rpa, got {screen_type!r}")
+        if interaction not in ("density", "full"):
+            raise ValueError(f"Lattice: interaction must be density or full, got {interaction!r}")
+        self.density_only = interaction == "density"
         self.thc, self.mf, self.mpi = thc, thc.mf(), thc.mpi()
         self.E, self.E2 = E, E.merge_embed_block_by_imp.slice_sigma
         self.proj_info = get_proj_info(obe.P)
@@ -138,7 +147,8 @@ class Lattice:
         self._embedded = None    # (local_sigma_w, local_hf, local_pi_w) of the last embedding
         self._local = None       # (Gloc, Wloc, V) per impurity on the DLR meshes, until the next solve/embed
         self._ir = None          # (G_t blocks, W_t, V, rho, A_w0) per impurity on the IAFT grid
-        self._weiss = None       # (Sigma, G0, U dd) per impurity of the last embed, for the metrics
+        self._weiss = None       # (G0, U dd) per impurity of the last embed, for the metrics
+        self._problem = None     # {Gloc, G0, U, Wloc, V} per impurity of the last embed, saved with the results
 
         app_log(1, "╔═╗╔═╗╔═╗ ╦ ╦╦  ╔═╗┬ ┬╔═╗┌┬┐┌┬┐┌─┐┌┬┐\n"
                    "║  ║ ║║═╬╗║ ║║  ║ ╦│││║╣  │││││├┤  │ \n"
@@ -181,9 +191,9 @@ class Lattice:
         self.local()
         for r, (G_t, W_t, V, rho, _) in zip(self._results, self._ir):
             G = blk_arr_to_arr(G_t, r['gf_struct'])
-            pi_w = iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=True), 'b')
-            u0 = compute_weiss_boson_w(V, iaft.tau_to_w_phsym(W_t, 'b')[:1],
-                                       density_density_to_product_basis(pi_w[:1]))[0]
+            pi_w = iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=self.density_only), 'b')
+            pi_pb = density_density_to_product_basis(pi_w[:1]) if self.density_only else pi_w[:1]
+            u0 = compute_weiss_boson_w(V, iaft.tau_to_w_phsym(W_t, 'b')[:1], pi_pb)[0]
             r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(rho, V, u0 + V), r['gf_struct'])
             r['Sigma_iw_data'] = arr_to_blk_arr(iaft.tau_to_w(eval_gw_dc_t(G, W_t), 'f'), r['gf_struct'])
             r['Pi_iw_data'] = r['Pi_iw_dc_data'] = [pi_w]
@@ -284,7 +294,8 @@ class Lattice:
         Sigma : list of (BlockGf, list of ndarray)
             Sigma_imp per impurity (``self_energy``), on ``mesh_f``.
         Pi : list of Gf
-            Pi_imp per impurity (``polarization``), on ``mesh_b``.
+            Pi_imp per impurity (``polarization``), on ``mesh_b``: target ``(n, n)`` for
+            ``interaction="density"``, ``(n, n, n, n)`` for ``"full"``.
         U : list of Gf
             The retarded interaction of each impurity's solve (``bosonic_weiss``).
 
@@ -294,15 +305,19 @@ class Lattice:
             The damped Sigma_imp and Pi_imp (Pi_DC for ``screen_type = "rpa"``): the next Weiss fields'.
         """
         iaft = self.iaft
+        rank = 2 if self.density_only else 4
         for i, (r, (G_t, W_t, V, rho, A_w0)) in enumerate(zip(self._results, self.local_ir())):
             print_title_box(f"IMPURITY {i}")
+            if len(Pi[i].target_shape) != rank:
+                raise ValueError(f"Lattice.embed: Pi of impurity {i} has target {Pi[i].target_shape}; "
+                                 f"interaction {'density' if self.density_only else 'full'} needs rank {rank}")
             r.update(solve_gw_dc(blk_arr_to_arr(G_t, r['gf_struct']), V, W_t, gf_dlr_to_ir_phsym(U[i], iaft),
-                                 iaft, density_only=True, gf_struct=r['gf_struct']))
+                                 iaft, density_only=self.density_only, gf_struct=r['gf_struct']))
             r['Sigma_iw_data'] = make_hermitian(gf_dlr_to_ir(Sigma[i][0], iaft))
             r['Sigma_infty'] = [np.asarray(s, dtype=complex) for s in Sigma[i][1]]
             r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(Pi[i], iaft)]
             r['density'] = float(np.trace(rho[0] + rho[1]).real)
-            r['convergence'] = self._convergence(i, Sigma[i], U[i], V, A_w0, r)
+            r['convergence'] = self._convergence(i, Sigma[i], Pi[i], U[i], V, A_w0, r)
         self._damp()
         self._save()
         self._embed_lattice(run_dmft_embed=True)
@@ -388,6 +403,8 @@ class Lattice:
                 if "dmft" not in ar.keys():
                     ar.create_group("dmft")
                 save_impurities(ar["dmft"], impurity_results=self._results, iteration=self.iteration)
+                for i, problem in enumerate(self._problem or []):
+                    ar["dmft"][f"iter{self.iteration}"][f"impurity_{i}"]["problem"] = problem
                 ar["dmft"]["final_iter"] = self.iteration
         mpi.barrier()
 
@@ -414,13 +431,15 @@ class Lattice:
                              local_hf_potentials=local_hf, local_sigma_dynamic=local_sigma_w)
             self.mpi.barrier()
 
-    def _convergence(self, i, Sigma, U, V, A_w0, r):
+    def _convergence(self, i, Sigma, Pi, U, V, A_w0, r):
         """
-        The convergence record of impurity i, ``[U(0), A(0), |G_loc - G_imp|, |dG0|, |dU|, -1, Im Sigma(i w_1)]``
-        (``plot_edmft_convergence``): the orbital-averaged static intra-orbital interaction, the
-        spectral-weight proxy, the self-consistency residual with G_imp = [G0^-1 - Sigma_imp]^-1, the
-        changes of the Weiss fields since the last embed (-1 in the first), and Sigma_imp at the first
-        Matsubara frequency. Norms: max over the DLR tau nodes of the Frobenius norm.
+        The convergence record of impurity i, ``[U(0), A(0), |G_loc - G_imp|, |dG0|, |dU|, |W_loc - W_imp|,
+        Im Sigma(i w_1)]`` (``plot_edmft_convergence``): the orbital-averaged static intra-orbital
+        interaction, the spectral-weight proxy, the fermionic self-consistency residual with
+        G_imp = [G0^-1 - Sigma_imp]^-1, the changes of the Weiss fields since the last embed (-1 in the
+        first), the bosonic one with W_imp = (V + U)[1 - Pi_imp (V + U)]^-1 (density-density part), and
+        Sigma_imp at the first Matsubara frequency. Norms: max over the DLR tau nodes of the Frobenius
+        norm. Also keeps the impurity problem (G_loc, G0, U, W_loc - V, V) that ``_save`` writes.
         """
         Gloc = self._local[i][0]
         G0, Gimp = Gloc.copy(), Gloc.copy()
@@ -430,14 +449,19 @@ class Lattice:
             Gimp[bl].data[:] = np.linalg.inv(g0_inv - Sigma[0][bl].data - s)
         u_dd = Gf(mesh=U.mesh, target_shape=V.shape[:2])
         u_dd.data[:] = product_basis_to_density_density(U.data)
-        diff_g = max_tau_norm(Gloc - Gimp)
+        pi_pb = density_density_to_product_basis(Pi.data) if self.density_only else Pi.data
+        w_dd = u_dd.copy()
+        w_dd.data[:] = product_basis_to_density_density(compute_weiss_boson_w(V, U.data, -pi_pb)
+                                                        - self._local[i][1].data)
+        diff_g, diff_w = max_tau_norm(Gloc - Gimp), max_tau_norm(w_dd)
         diff_g0, diff_u = -1.0, -1.0
         if self._weiss is not None:
             diff_g0 = max_tau_norm(G0 - self._weiss[i][0])
             diff_u = max_tau_norm(u_dd - self._weiss[i][1])
         if i == 0:
-            self._weiss = []
+            self._weiss, self._problem = [], []
         self._weiss.append((G0, u_dd))
+        self._problem.append({"Gloc": Gloc, "G0": G0, "U": U, "Wloc": self._local[i][1], "V": V})
         k0 = next(k for k, w in enumerate(U.mesh) if w.index == 0)
         U_w0 = hubbard_kanamori_coulomb(V + U.data[k0])
         Ub = hubbard_kanamori_coulomb(V)
@@ -448,5 +472,6 @@ class Lattice:
         sigma_w1 = (sum(np.diag(s[w1]).imag.sum() for s in r['Sigma_iw_data'])
                     / sum(s.shape[1] for s in r['Sigma_iw_data']))
         app_log(1, f"EDMFT self-consistency, impurity {i}:\n  |G_loc - G_imp| = {diff_g}\n"
-                   f"  |G0 - G0_prev| = {diff_g0}\n  |U - U_prev| (dd) = {diff_u}\n")
-        return np.array([U_w0[0], A_w0, diff_g, diff_g0, diff_u, -1.0, sigma_w1])
+                   f"  |G0 - G0_prev| = {diff_g0}\n  |U - U_prev| (dd) = {diff_u}\n"
+                   f"  |W_loc - W_imp| (dd) = {diff_w}\n")
+        return np.array([U_w0[0], A_w0, diff_g, diff_g0, diff_u, diff_w, sigma_w1])

@@ -100,8 +100,8 @@ def bosonic_weiss(Wloc, V, Pi):
         \;\Leftrightarrow\; \mathcal{U} = W_{loc} [1 + \Pi_{imp} W_{loc}]^{-1},
         \qquad U(i\nu) = \mathcal{U}(i\nu) - V,
 
-    with W_loc = V + ``Wloc`` and Pi_imp density-density, as (n^2, n^2) matrices in the product
-    basis at each bosonic DLR node. Guarded: a non-causal U is projected (``bath_fit.causal_guard``).
+    with W_loc = V + ``Wloc``, as (n^2, n^2) matrices in the product basis at each bosonic DLR node
+    (a density-density Pi_imp is put in the product basis first). Guarded: a non-causal U is projected (``bath_fit.causal_guard``).
 
     Parameters
     ----------
@@ -109,15 +109,17 @@ def bosonic_weiss(Wloc, V, Pi):
         W_loc - V, as ``Lattice.local`` returns it.
     V : ndarray (n, n, n, n)
         The bare local interaction (product basis).
-    Pi : Gf, target (n, n), bosonic DLR mesh
-        Pi_imp (density-density).
+    Pi : Gf, target (n, n) or (n, n, n, n), bosonic DLR mesh
+        Pi_imp, density-density or in the product basis.
+
     Returns
     -------
     Gf, target (n, n, n, n), on Wloc's mesh
         U(i nu) = Weiss field - V: the retarded interaction of the impurity (``D0_iw``).
     """
     U = Wloc.copy()
-    U.data[:] = compute_weiss_boson_w(V, Wloc.data, density_density_to_product_basis(Pi.data))
+    pi_pb = density_density_to_product_basis(Pi.data) if len(Pi.target_shape) == 2 else Pi.data
+    U.data[:] = compute_weiss_boson_w(V, Wloc.data, pi_pb)
     return causal_guard(U, "U = bosonic Weiss field - V")
 
 
@@ -338,15 +340,19 @@ def _total_density(S):
     return float(sum(np.sum(d) for d in S.results.densities.values()))
 
 
-def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, **solver_params):
+def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu0=0.0, dn_dmu=None,
+                  **solver_params):
     r"""
-    The impurity levels :math:`E_{imp} - \mu_{imp}` whose impurity density matches
+    The impurity chemical potential whose impurity density matches
     :math:`N_{loc} = \mathrm{Tr}\, G_{loc}(\tau = \beta^-)` within ``tolerance``.
 
-    N(mu) is one density-only solve (``solve_density`` of the solver, at 1/20 of the production
-    ``n_cycles``, silent). The search starts at mu = 0 (so mu_imp goes to 0 at self-consistency),
-    grows a bracket geometrically from a 0.1 Ha step, then closes it by regula falsi with the
-    Illinois correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves.
+    N(mu) is one density-only solve (``solve_density`` of the solver with ``solver_params``, silent)
+    at the levels :math:`E_{imp} - \mu`, increasing in mu. The search starts at ``mu0``, grows a
+    bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)` when ``dn_dmu``
+    is known (the previous search's), else 0.1 Ha, then closes it by regula falsi with the Illinois
+    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Pass the
+    previous cycle's ``mu`` and ``dn_dmu`` back in: the first step then brackets, and the search usually
+    closes in three solves.
 
     Parameters
     ----------
@@ -358,16 +364,21 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, **
         Its density is the target.
     tolerance : float
         Electrons. Default 0.1.
+    mu0 : float
+        Where the search starts (Ha). Default 0: at self-consistency the impurity levels need no shift.
+    dn_dmu : float, optional
+        dN/dmu of the previous search.
     **solver_params
-        The production solver parameters.
+        The parameters of the density solves (typically the production ones at fewer ``n_cycles``).
 
     Returns
     -------
-    list of ndarray
-        The shifted levels.
+    (list of ndarray, float, float)
+        The levels :math:`E_{imp} - \mu`, mu, and dN/dmu (the last secant slope; ``dn_dmu`` if the
+        first solve already matched).
     """
     target = sum(np.trace(r).real for r in make_gf_dlr(Gloc).density().values())
-    params = dict(solver_params, n_cycles=max(1, solver_params["n_cycles"] // 20), verbosity=0)
+    params = dict(solver_params, verbosity=0)
 
     def levels(mu):
         return [e - mu * np.eye(len(e)) for e in Eimp]
@@ -377,29 +388,33 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, **
     def f(mu):
         n_solves[0] += 1
         if n_solves[0] > 12:
-            raise RuntimeError(f"match_density: no mu within {tolerance} electrons of {target:.4f} in 12 solves")
+            raise RuntimeError(f"match_density: no mu within {tolerance} electrons of {target:.4f} in 12 solves "
+                               f"(last mu {mu:+.6f} Ha)")
         r = _total_density(solve_density(Delta, levels(mu), h_int, D0, **params).Solver) - target
-        app_log(1, f"  mu_imp search: mu {mu:+.6f} Ha, N {r + target:.4f}, target {target:.4f}")
+        app_log(1, f"  mu_imp search {n_solves[0]}: mu {mu:+.6f} Ha, N {r + target:.4f}, target {target:.4f}")
         return r
 
-    a, fa = 0.0, f(0.0)
+    a, fa = mu0, f(mu0)
     if abs(fa) < tolerance:
-        return levels(a)
-    direction, step = -np.sign(fa), 0.1
+        return levels(a), a, dn_dmu
+    direction = -np.sign(fa)
+    step = 1.5 * abs(fa) / dn_dmu if dn_dmu else 0.1
     b, fb = a + direction * step, f(a + direction * step)
     while np.sign(fb) == np.sign(fa) and abs(fb) >= tolerance:
         step *= 2
         a, fa = b, fb
         b, fb = a + direction * step, f(a + direction * step)
+    slope = (fb - fa) / (b - a)
     while abs(fb) >= tolerance:
         c_ = (a * fb - b * fa) / (fb - fa)
         fc = f(c_)
+        slope = (fc - fb) / (c_ - b)
         if np.sign(fc) == np.sign(fb):
             fa /= 2
         else:
             a, fa = b, fb
         b, fb = c_, fc
-    return levels(b)
+    return levels(b), b, abs(slope)
 
 
 def max_tau_norm(A):

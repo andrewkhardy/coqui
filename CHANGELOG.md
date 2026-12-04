@@ -15,6 +15,8 @@
 - Linearized quasiparticle approximation of a Dyson-SCF solution as post-processing.
 - GW+EDMFT as a short Python loop (`examples/python_interface/dmft/gw_edmft/gw_edmft.py`) over `coqui.dmft.Lattice` (`start`, `local`, `embed`, `solve`: CoQuí's GW, the local G/W/V on one impurity DLR mesh pair, the GW double counting, damping and embedding), TRIQS/ModEST, and the solvers' own `solve_generic` (CT-HYB in DLR mode with Sigma = F G^-1; CT-SEG). Impurity helpers in `coqui.dmft`: `hybridization`, `bosonic_weiss`, `h_int`, `D0_iw`, `densities`, `self_energy`, `polarization`, `match_density`.
 - Causality guard of W_loc, the bosonic Weiss field and Pi_imp: a non-causal one is projected (adapol >= 0.2 pole compression, residues projected onto the causal cone), logged, and the run stops if the projection is still not causal.
+- `Lattice(interaction="full")`: GW+EDMFT with the full product-basis Pi_imp (an impurity solve keeping every element of the interaction; one impurity spanning the correlated space in its own order). The starting Pi, the double counting and `bosonic_weiss` follow the kind of Pi.
+- The DMFT checkpoint keeps the impurity problem of every iteration, `dmft/iter{n}/impurity_{i}/problem` (G_loc, G0, U, W_loc - V on the impurity DLR meshes, and V), and the convergence record its bosonic residual |W_loc - W_imp|.
 
 ### Improved
 
@@ -24,6 +26,7 @@
 
 ### API Updates
 
+- `match_density(..., mu0=0.0, dn_dmu=None, **solver_params)` returns `(levels, mu, dn_dmu)`: the search starts from the previous one's mu and slope, and its density solves run with the `solver_params` given.
 - `run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params)` runs the loop of `gw_edmft.py` on a `Lattice`; the params-dict interface, the `ImpuritySolver` backends (`solver.type`, `solver.mu_search`, `reuse_config`, the CT-INT backend), `solve_impurities_from_chkpt`, `DMFTState` and the user-set `causal_projection` bath fits are removed. The impurity results in the DMFT checkpoint are `Sigma_infty`, `Sigma_iw_data`, `Pi_iw_data`, their `_dc` terms, `convergence` and `density`.
 - The impurity levels are G0's exact first moment from its DLR coefficients (replacing `extract_h0_and_delta`'s two-point high-frequency estimate), and the Weiss fields and the Pi Dyson equation are evaluated at the impurity DLR nodes instead of the IAFT grid.
 

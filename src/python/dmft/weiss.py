@@ -240,26 +240,36 @@ def solve_gw_dc(G_t, V, W_t, u_weiss_iw, iaft, density_only=True,
 def embed_impurities(embeding_1e, embeding_2e, impurity_results, spin_average=False):
     """
     Embed the impurity terms and their double counting into the local (Wannier) space:
-    Sigma_imp, Sigma_dc (dynamic, IAFT mesh), their static parts, and Pi_imp, Pi_dc (density-density,
-    returned in the product basis), from ``impurity_results`` (one dict of IAFT arrays per impurity).
+    Sigma_imp, Sigma_dc (dynamic, IAFT mesh), their static parts, and Pi_imp, Pi_dc (returned in the
+    product basis), from ``impurity_results`` (one dict of IAFT arrays per impurity). A density-density
+    Pi (``(nw, n, n)``) is embedded through ``embeding_2e``; a full one (``(nw, n, n, n, n)``) is taken as
+    it is, which holds when one impurity spans the correlated space in its own orbital order (checked
+    by embedding a marker).
     """
     # A list of 3D arrays (w, i, j) with the length of the list = number of spins
     Sigma_imp_embed = embeding_1e.embed([ Res['Sigma_iw_data'] for Res in impurity_results ])
     Vhf_imp_embed   = embeding_1e.embed([ Res['Sigma_infty'] for Res in impurity_results ])
-    Pi_imp_embed    = embeding_2e.embed([ Res['Pi_iw_data'] for Res in impurity_results ])
 
     # The same applied to the DC terms
     Sigma_dc_embed = embeding_1e.embed([ Res['Sigma_iw_dc_data'] for Res in impurity_results ])
     Vhf_dc_embed   = embeding_1e.embed([ Res['Sigma_infty_dc'] for Res in impurity_results ])
-    Pi_dc_embed    = embeding_2e.embed([ Res['Pi_iw_dc_data'] for Res in impurity_results ])
+
+    if np.ndim(impurity_results[0]['Pi_iw_data'][0]) == 5:
+        marker = [np.diag(np.arange(1.0, size + 1)) for _, size in impurity_results[0]['gf_struct']]
+        if embeding_1e.n_impurities != 1 or any(not np.allclose(m, marker[0]) for m in embeding_1e.embed([marker])):
+            raise NotImplementedError("embed_impurities: a full product-basis Pi needs one impurity spanning the "
+                                      "correlated space in its own orbital order")
+        Pi_imp_embed = np.asarray(impurity_results[0]['Pi_iw_data'][0])
+        Pi_dc_embed = np.asarray(impurity_results[0]['Pi_iw_dc_data'][0])
+    else:
+        Pi_imp_embed = density_density_to_product_basis(embeding_2e.embed([ Res['Pi_iw_data'] for Res in impurity_results ])[0])
+        Pi_dc_embed = density_density_to_product_basis(embeding_2e.embed([ Res['Pi_iw_dc_data'] for Res in impurity_results ])[0])
 
     #combine spins to a single array and add auxiliary impurity index
     Sigma_imp_embed = np.stack(Sigma_imp_embed, axis=1)[:,:,None]
     Sigma_dc_embed  = np.stack(Sigma_dc_embed, axis=1)[:,:,None]
     Vhf_imp_embed   = np.stack(Vhf_imp_embed, axis=0)[:,None]
     Vhf_dc_embed    = np.stack(Vhf_dc_embed, axis=0)[:,None]
-    Pi_imp_embed    = Pi_imp_embed[0]
-    Pi_dc_embed     = Pi_dc_embed[0]
 
     if spin_average:
         # Average over spin
@@ -270,10 +280,7 @@ def embed_impurities(embeding_1e, embeding_2e, impurity_results, spin_average=Fa
 
     local_sigma_w = {'imp': Sigma_imp_embed, 'dc': Sigma_dc_embed}
     local_hf      = {'imp': Vhf_imp_embed, 'dc': Vhf_dc_embed}
-    local_pi_w    = {
-        'imp': density_density_to_product_basis(Pi_imp_embed),
-        'dc': density_density_to_product_basis(Pi_dc_embed)
-    }
+    local_pi_w    = {'imp': Pi_imp_embed, 'dc': Pi_dc_embed}
 
     return local_sigma_w, local_hf, local_pi_w
 
