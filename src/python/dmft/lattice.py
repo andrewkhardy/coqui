@@ -101,7 +101,8 @@ class Lattice:
         ``"gw_edmft_density"``), or RPA (nothing embedded in W, and Pi_imp = Pi_DC in the bosonic Weiss
         field). Default ``"gw_edmft"``.
     div_treatment : str
-        The q -> 0 treatment of GW and W_loc. Default ``"gygi"``.
+        The q -> 0 treatment of GW and W_loc. Default ``"gygi"``. ``"ignore_g0"`` (a kernel finite at q = 0)
+        also drops q = 0 from HF and the bare V; otherwise they keep CoQuí's ``"gygi"``.
     corr_only : bool
         Embed only the dynamic part of the self-energy correction. Default ``True``.
     mixing : float
@@ -135,9 +136,12 @@ class Lattice:
                                               self.iaft.eps if dlr_eps is None else dlr_eps)
         self.spin_average = self.mf.nspin() == 1
         stage = {"outdir": outdir, "prefix": prefix}
+        bare_div = "ignore_g0" if div_treatment == "ignore_g0" else "gygi"
         self._gw_params = dict(stage, restart=True, niter=1, screen_type=screen_type, div_treatment=div_treatment,
+                               hf_div_treatment=bare_div,
                                iter_alg={"alg": "damping", "mixing": mixing if gw_mixing is None else gw_mixing})
-        self._wloc_params = dict(stage, screen_type=screen_type, div_treatment=div_treatment, output_in_tau=True)
+        self._wloc_params = dict(stage, screen_type=screen_type, div_treatment=div_treatment,
+                                 bare_div_treatment=bare_div, output_in_tau=True)
         self._gloc_params = dict(stage)
         self._embed_params = dict(stage, corr_only=corr_only, iter_alg={"enable": False})
         self.iteration = 0
