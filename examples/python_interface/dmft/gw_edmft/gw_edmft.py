@@ -14,7 +14,7 @@ Cost: not measured yet; n_cycles is per MPI rank, and CT-HYB dominates each cycl
 """
 import coqui, coqui.dmft as cd, triqs_modest as M
 from triqs_cthyb.solve_generic import solve_generic, solve_density
-# from triqs_ctseg.solve_generic import solve_generic, solve_density   # CT-SEG: drop dlr=True below
+# from triqs_ctseg.solve_generic import solve_generic, solve_density   # or CT-SEG
 
 svo = coqui.TEST_INPUT_DIR + "qe/svo_kp222_nbnd40/"
 mf = coqui.make_mf(coqui.MpiHandler(), params={"prefix": "svo", "outdir": svo + "out", "nbnd": 40}, mf_type="qe")
