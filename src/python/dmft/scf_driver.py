@@ -25,8 +25,9 @@ examples/python_interface/dmft/gw_edmft/gw_edmft.py, for any number of impuritie
 import inspect
 import triqs_modest as M
 
-from coqui.dmft.impurity import (hybridization, bosonic_weiss, h_int, D0_iw, densities, self_energy,
-                                 polarization, match_density)
+from coqui.dmft.impurity import (hybridization, bosonic_weiss, D0_iw, densities, self_energy, polarization,
+                                 match_density)
+from coqui.dmft.triqs_utils import make_density_density
 
 
 def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params):
@@ -40,7 +41,7 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
         \text{embed } \Sigma_{imp} - \Sigma_{DC},\ \Pi_{imp} - \Pi_{DC}, \quad \text{one GW iteration}.
 
     Each impurity: Delta and E_imp symmetrized over the degenerate blocks of G_loc
-    (``triqs_modest.analyze_degenerate_blocks``), density-density h_int, the impurity density
+    (``triqs_modest.analyze_degenerate_blocks``), density-density h_int (``make_density_density``), the impurity density
     matched to G_loc's when ``solve_density`` is given (density solves at 1/20 of ``n_cycles``, each
     search starting from the last one's mu and dN/dmu), and ``solve_generic(Delta, E_imp, h_int,
     D0_iw, **solver_params)``. A ``solve_generic`` that takes ``chi_ops`` and ``dlr`` (CT-HYB) is
@@ -78,7 +79,8 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
             Delta, Eimp = hybridization(Gloc, Sigma[i])
             Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
             U.append(bosonic_weiss(Wloc, V, Pi[i]))
-            h, D0 = h_int(V, Gloc), D0_iw(U[i], Gloc)
+            h = make_density_density(["up", "down"], [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")], V)
+            D0 = D0_iw(U[i], Gloc)
             if solve_density is not None:
                 Eimp, mu_i, slope = match_density(solve_density, Delta, Eimp, h, D0, Gloc, mu0=mu[i][0],
                                                   dn_dmu=mu[i][1], **search)

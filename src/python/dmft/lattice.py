@@ -92,7 +92,7 @@ class Lattice:
         and read back by ``start``. Default: the GW checkpoint.
     interaction : {"density", "full"}
         What the impurity solve keeps of the interaction, and so the kind of Pi it returns: the
-        density-density part (``h_int(kind="density")``, ``D0_iw``; Pi of target ``(n, n)``) or every
+        density-density part (``make_density_density``, ``D0_iw``; Pi of target ``(n, n)``) or every
         element (Pi of target ``(n, n, n, n)``, product basis; one impurity spanning the correlated
         space in its own order). The starting Pi and the double counting are of the same kind.
         Default ``"density"``.

@@ -12,8 +12,9 @@ from triqs.gfs import Gf, BlockGf, MeshDLRImFreq, make_gf_dlr
 from triqs.operators import n
 from triqs.solver_utils import SolverResults
 
-from coqui.dmft.impurity import (hybridization, bosonic_weiss, h_int, D0_iw, densities, self_energy,
-                                 polarization, match_density, _sigma_infty)
+from coqui.dmft.impurity import (hybridization, bosonic_weiss, D0_iw, densities, self_energy, polarization,
+                                 match_density, _sigma_infty)
+from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater
 from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
 from coqui.dmft.triqs_utils import eval_on_points
@@ -137,11 +138,81 @@ def test_match_density_warm_start():
     assert f.calls == 1 and s == 2.5
 
 
+def kanamori_tensor(n_orb, U, Up, J):
+    """The product-basis tensor of the Kanamori parameters: V_aaaa = U, V_aabb = U', V_abba = V_abab = J."""
+    V = np.zeros((n_orb,) * 4)
+    for a in range(n_orb):
+        for b in range(n_orb):
+            V[a, a, b, b] = U if a == b else Up
+            if a != b:
+                V[a, b, b, a] = V[a, b, a, b] = J
+    return V
+
+
+def test_builders_are_modest_at_its_parameters():
+    """make_density_density, make_kanamori (every spin_flip / pair_hopping choice) and make_slater give
+    triqs_modest's operators at a tensor of ModEST's parameters: Kanamori (U, U', J) on 3 orbitals in
+    blocks [2, 1], the Slater tensor of l = 2 (U 4, J 0.8)."""
+    import triqs_modest as modest
+    from triqs.operators.util import U_matrix_slater
+    names, U, Up, J = ["up", "down"], 3.0, 1.8, 0.6
+    V = kanamori_tensor(3, U, Up, J)
+    dims = [2, 1]
+    for sf in (True, False):
+        for ph in (True, False):
+            assert (make_kanamori(names, dims, V, spin_flip=sf, pair_hopping=ph)
+                    - modest.make_kanamori(names, dims, U, Up, J, spin_flip=sf, pair_hopping=ph)).is_zero()
+    assert (make_density_density(names, dims, V) - modest.make_density_density(names, dims, U, Up, J)).is_zero()
+    V_slater = U_matrix_slater(2, U_int=4.0, J_hund=0.8).transpose(2, 0, 1, 3)    # TRIQS order -> product basis
+    assert (make_slater(names, [5], V_slater)
+            - modest.make_slater(names, [5], 4.0, 0.8, np.eye(5, dtype=complex), None)).is_zero()
+
+
+def test_builders_nest():
+    """For a general tensor: make_density_density is make_slater's density terms (the old reduction,
+    U_ab opposite spin, U_ab - J_ab same spin), make_kanamori adds the spin-flip and pair-hopping ones, and
+    a tensor of Kanamori elements alone gives make_slater = make_kanamori."""
+    from triqs.operators.util import h_int_density, reduce_4index_to_2index
+    from coqui.dmft.triqs_utils import v_pb_to_triqs_notation
+    rng = np.random.default_rng(1)
+    V = rng.normal(size=(3,) * 4)
+    V = V + V.transpose(1, 0, 3, 2) + V.transpose(2, 3, 0, 1) + V.transpose(3, 2, 1, 0)
+    names = ["up", "down"]
+    Ud, Upd = reduce_4index_to_2index(v_pb_to_triqs_notation(V))
+    old = h_int_density(names, 3, U=Ud, Uprime=Upd, map_operator_structure={(s, i): (f"{s}_0", i)
+                                                                           for s in names for i in range(3)})
+    assert (make_density_density(names, [3], V) - old).is_zero()
+    K = kanamori_tensor(3, 2.0, 1.2, 0.4)
+    K[0, 1, 1, 0], K[1, 0, 0, 1] = 0.5, 0.5
+    assert (make_slater(names, [3], K) - make_kanamori(names, [3], K)).is_zero()
+    assert not (make_kanamori(names, [3], V) - make_density_density(names, [3], V)).is_zero()
+
+
+def test_builders_su2():
+    """[H, S+] = 0 for make_slater and make_kanamori with spin flips, for a general tensor in blocks [2, 1]; not
+    for make_density_density or make_kanamori without spin flips (the F(tau) estimator needs SU(2))."""
+    from triqs.operators import c, c_dag
+    rng = np.random.default_rng(2)
+    V = rng.normal(size=(3,) * 4)
+    V = V + V.transpose(1, 0, 3, 2) + V.transpose(2, 3, 0, 1) + V.transpose(3, 2, 1, 0)
+    names, dims = ["up", "down"], [2, 1]
+    s_plus = sum(c_dag(f"up_{g}", i) * c(f"down_{g}", i) for g, d in enumerate(dims) for i in range(d))
+
+    def breaks(h):
+        return max([abs(x) for _, x in h * s_plus - s_plus * h] or [0.0])
+
+    assert breaks(make_slater(names, dims, V)) < 1e-12
+    assert breaks(make_kanamori(names, dims, V)) < 1e-12
+    assert breaks(make_kanamori(names, dims, V, pair_hopping=False)) < 1e-12
+    assert breaks(make_kanamori(names, dims, V, spin_flip=False)) > 1e-3
+    assert breaks(make_density_density(names, dims, V)) > 1e-3
+
+
 def test_h_int_densities_and_d0():
     """One orbital: the density-density h_int is U n_up n_dn; N_0 = n_up + n_dn; D0_iw's blocks are U[a, a, b, b]."""
     G1 = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
     V = np.full((1, 1, 1, 1), 3.0)
-    assert (h_int(V, G1) - 3.0 * n("up_0", 0) * n("down_0", 0)).is_zero()
+    assert (make_density_density(["up", "down"], [1], V) - 3.0 * n("up_0", 0) * n("down_0", 0)).is_zero()
     assert (densities(G1)[0] - n("up_0", 0) - n("down_0", 0)).is_zero()
     G2 = BlockGf(mesh=MESH_F, gf_struct=GF_STRUCT)
     U = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))

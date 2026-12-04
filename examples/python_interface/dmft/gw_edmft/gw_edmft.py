@@ -36,7 +36,9 @@ for it in range(5):
         Delta, Eimp = cd.hybridization(Gloc, Sigma[i])   # G0^-1 = Gloc^-1 + Sigma_imp = iw - Eimp - Delta
         Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
         U.append(cd.bosonic_weiss(Wloc, V, Pi[i]))       # Weiss^-1 = Wloc^-1 + Pi_imp; U = Weiss - V
-        h_int, D0 = cd.h_int(V, Gloc), cd.D0_iw(U[i], Gloc)
+        dims = [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")]   # ModEST's blocks up_0, up_1, ...
+        h_int = cd.make_density_density(["up", "down"], dims, V)          # or cd.make_kanamori, cd.make_slater
+        D0 = cd.D0_iw(U[i], Gloc)
         Eimp, *mu = cd.match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, mu0=mu[0], dn_dmu=mu[1],
                                      **search)                                    # N_imp = N_loc
         res = solve_generic(Delta, Eimp, h_int, D0, chi_ops=cd.densities(Gloc), dlr=True,

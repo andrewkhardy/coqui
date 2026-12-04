@@ -36,7 +36,7 @@ import triqs_modest as M
 from coqui import app_log
 from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
                               dynamic_4idx_u_to_dd_basis)
-from coqui.dmft.triqs_utils import get_c_to_solver_mapping, h_int_operator, _outside_density_density
+from coqui.dmft.triqs_utils import get_c_to_solver_mapping, _outside_density_density
 from coqui.dmft.bath_fit import causal_guard
 
 # G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
@@ -121,31 +121,6 @@ def bosonic_weiss(Wloc, V, Pi):
     pi_pb = density_density_to_product_basis(Pi.data) if len(Pi.target_shape) == 2 else Pi.data
     U.data[:] = compute_weiss_boson_w(V, Wloc.data, pi_pb)
     return causal_guard(U, "U = bosonic Weiss field - V")
-
-
-def h_int(V, Gloc, kind="density"):
-    r"""
-    The static interaction of the impurity,
-    :math:`H_{int} = \frac{1}{2}\sum V_{abcd}\, c^\dagger_b c^\dagger_c c_d c_a` (spin summed),
-    in the blocks of Gloc.
-
-    Parameters
-    ----------
-    V : ndarray (n, n, n, n), product basis
-    Gloc : BlockGf
-        Its blocks name the operators.
-    kind : {"density", "kanamori", "full"}
-        Density-density (with exchange: ``V[a, a, b, b]``, ``V[a, b, b, a]``), Kanamori, or the
-        full tensor. Default ``"density"``. For ``"density"`` the largest element left out is logged.
-
-    Returns
-    -------
-    triqs.operators.Operator
-    """
-    if kind == "density":
-        app_log(2, f"h_int: dropped V outside density-density + exchange: "
-                   f"{_outside_density_density(V, keep_exchange=True):.2e} Ha")
-    return h_int_operator(V, gf_struct_of(Gloc), kind=kind)
 
 
 def D0_iw(U, Gloc, screen_j=False):

@@ -46,7 +46,7 @@ from itertools import product
 
 from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq
 from triqs.mesh import MatsubaraFreq
-from triqs.operators import c_dag, c, util
+from triqs.operators import Operator, c_dag, c, util
 from triqs.operators.util.extractors import block_matrix_from_op, extract_U_dict2, dict_to_matrix
 from coqui import app_log
 
@@ -78,22 +78,92 @@ def v_pb_to_triqs_notation(v_pb_ijkl):
     return v_triqs_jkil
 
 
-def h_int_density_density(v_abcd_pb, gf_struct, force_real=True):
-    c_to_solver = get_c_to_solver_mapping(gf_struct)
-    V, Vp = util.reduce_4index_to_2index(
-        v_pb_to_triqs_notation(v_abcd_pb.real if force_real else v_abcd_pb)
-    )
-    h_int = util.h_int_density(['up', 'down'], V.shape[0], U=V, Uprime=Vp, 
-                               map_operator_structure=c_to_solver)
-    return h_int
+def make_slater(tau_names, dim_gamma, V, force_real=True):
+    r"""
+    The general interaction of an impurity from its four-index tensor, ModEST's ``make_slater`` with the
+    tensor in place of (U, J):
+
+    .. math::
+        H_{int} = \frac{1}{2}\sum_{abcd,\sigma\sigma'} V_{abcd}\, c^\dagger_{b\sigma} c^\dagger_{c\sigma'}
+        c_{d\sigma'} c_{a\sigma}.
+
+    One tensor for every spin pair, so the operator is SU(2) invariant for any V.
+
+    Parameters
+    ----------
+    tau_names : list of str
+        The spin names, ``["up", "down"]``.
+    dim_gamma : list of int
+        The sizes of the impurity's blocks gamma: the operators are ``c(f"{tau}_{gamma}", i)``, orbital
+        ``sum(dim_gamma[:gamma]) + i`` of ``V`` (ModEST's layout).
+    V : ndarray (n, n, n, n)
+        The interaction, product basis, n = ``sum(dim_gamma)``.
+    force_real : bool
+        Drop the imaginary part of ``V``. Default ``True``.
+
+    Returns
+    -------
+    triqs.operators.Operator
+    """
+    V = np.asarray(V.real if force_real else V)
+    if V.shape[-1] != sum(dim_gamma):
+        raise ValueError(f"make_slater: V has {V.shape[-1]} orbitals, dim_gamma {list(dim_gamma)} {sum(dim_gamma)}")
+    structure = {(t, sum(dim_gamma[:g]) + i): (f"{t}_{g}", i)
+                 for t in tau_names for g, d in enumerate(dim_gamma) for i in range(d)}
+    return util.h_int_slater(list(tau_names), V.shape[-1], v_pb_to_triqs_notation(V),
+                             map_operator_structure=structure)
 
 
-def h_int_slater(v_abcd_pb, gf_struct, force_real=True):
-    c_to_solver = get_c_to_solver_mapping(gf_struct)
-    return util.h_int_slater(['up', 'down'], v_abcd_pb.shape[-1],
-                              v_pb_to_triqs_notation(v_abcd_pb.real if force_real else v_abcd_pb),
-                              map_operator_structure=c_to_solver)
-    
+def make_kanamori(tau_names, dim_gamma, V, spin_flip=True, pair_hopping=True, force_real=True):
+    """
+    The Kanamori part of ``make_slater(tau_names, dim_gamma, V)``, ModEST's ``make_kanamori`` with the tensor
+    in place of (U, U', J): its density-density, spin-flip and pair-hopping terms, each with its own element
+    of V. At U_aaaa = U, U_aabb = U', U_abba = U_abab = J it is ``triqs_modest.make_kanamori(..., U, U', J)``.
+    SU(2) invariant for any V with ``spin_flip`` (the spin flip and the same-spin exchange share one element);
+    without it, not.
+    Parameters as ``make_slater``; ``spin_flip``, ``pair_hopping`` keep those terms (default ``True``).
+    """
+    kinds = {"density"} | ({"spin_flip"} if spin_flip else set()) | ({"pair_hopping"} if pair_hopping else set())
+    return _keep_terms(make_slater(tau_names, dim_gamma, V, force_real), kinds, "make_kanamori")
+
+
+def make_density_density(tau_names, dim_gamma, V, force_real=True):
+    """
+    The density-density part of ``make_slater(tau_names, dim_gamma, V)``, ModEST's ``make_density_density``
+    with the tensor in place of (U, U', J): opposite spins V_aabb, same spins V_aabb - V_abab. Not SU(2)
+    invariant where V has exchange (it drops the spin flip). Parameters as ``make_slater``.
+    """
+    return _keep_terms(make_slater(tau_names, dim_gamma, V, force_real), {"density"}, "make_density_density")
+
+
+def _term_kind(term):
+    """density, spin_flip, pair_hopping or other: one c+ c+ c c monomial of a normal-ordered operator, by the
+    orbitals (block without its spin prefix, index) and spins it creates and destroys."""
+    ops = [(b, i) for _, (b, i) in term]
+    orb = [(b.partition("_")[2], i) for b, i in ops]
+    if sorted(ops[:2]) == sorted(ops[2:]):
+        return "density"
+    if orb[0] != orb[1] and sorted(orb[:2]) == sorted(orb[2:]):
+        return "spin_flip"
+    if orb[0] == orb[1] and orb[2] == orb[3]:
+        return "pair_hopping"
+    return "other"
+
+
+def _keep_terms(op, kinds, name):
+    """The terms of `op` of the given kinds (``_term_kind``); logs the largest one dropped."""
+    kept, dropped = Operator(), 0.0
+    for term, coef in op:
+        if len(term) == 4 and _term_kind(term) in kinds:
+            mono = Operator(coef)
+            for dag, (b, i) in term:
+                mono = mono * (c_dag(b, i) if dag else c(b, i))
+            kept += mono
+        else:
+            dropped = max(dropped, abs(coef))
+    app_log(2, f"{name}: largest term dropped {dropped:.2e} Ha")
+    return kept
+
 
 def blk_h0_to_h0_operator(blk_h0, gf_struct, force_real=True):
     h_loc0_mat = {block : blk_h0[ibl].real if force_real else blk_h0[ibl] for ibl, (block, _) in enumerate(gf_struct) }
@@ -101,47 +171,6 @@ def blk_h0_to_h0_operator(blk_h0, gf_struct, force_real=True):
     c_vec      = {block : np.matrix([[c(block, o) for o in range(bl_size)]]) for block, bl_size in gf_struct }
     return sum(c_dag_vec[block]*h_loc0_mat[block]*c_vec[block].T for block, bl_size in gf_struct)[0,0]
 
-
-def h_int_operator(v_abcd, gf_struct, *, kind="density", force_real=True):
-    """
-    Build the static interaction operator of an impurity from 4-index Coulomb tensor.
-
-    Currently assume no spin-dependent. 
-
-    Parameters
-    ----------
-    v_abcd : np.ndarray
-        The static Coulomb tensor of shape ``(norb, norb, norb, norb)`` in the product basis
-        (``v_abcd <-> c^dag_b c^dag_c c_d c_a``).
-    gf_struct : list of (str, int)
-        The block structure, one ``(name, size)`` per block; the operator is written in the
-        block names of ``gf_struct``.
-    kind : types of Coulomb interactions, optional 
-        - ``"density"``: the density-density only;
-        - ``"kanamori"``: Hubbard-Kanamori form; 
-        - ``"full"``: the general 4-index Coulomb Hamiltonian;
-        Default ``"density"``.
-    force_real : bool, optional
-        Drop the imaginary part of the tensor. Default ``True``.
-
-    Returns
-    -------
-    triqs.operators.Operator
-        The interaction operator.
-
-    Raises
-    ------
-    ValueError
-        For an unknown ``kind``.
-    """
-    if kind == "density":
-        return h_int_density_density(v_abcd, gf_struct, force_real=force_real)
-    if kind == "kanamori":
-        return h_int_slater(_kanamori_tensor(v_abcd), gf_struct, force_real=force_real)
-    if kind == "full":
-        return h_int_slater(v_abcd, gf_struct, force_real=force_real)
-    raise ValueError(f"triqs_utils::h_int_operator: kind must be density, kanamori or full, "
-                     f"got {kind!r}")
 
 
 def gf_dlr_from_ir(a_ir, iaft, mesh):
@@ -565,26 +594,3 @@ def _outside_density_density(A_abcd, *, keep_exchange):
   return float(np.abs(dropped).max()) if dropped.size else 0.0
 
 
-def _kanamori_tensor(v_abcd):
-  """
-  The Kanamori part of a Coulomb tensor: every other element set to zero.
-
-  Parameters
-  ----------
-  v_abcd : np.ndarray
-      The static Coulomb tensor of shape ``(norb, norb, norb, norb)`` in the product basis.
-
-  Returns
-  -------
-  np.ndarray
-      A copy holding only the density-density ``v[i, i, j, j]``, exchange ``v[i, j, j, i]`` and
-      pair-hopping ``v[i, j, i, j]`` elements, for the Kanamori form of ``h_int_operator``.
-  """
-  norb = v_abcd.shape[-1]
-  out = np.zeros_like(v_abcd)
-  for i in range(norb):
-    for j in range(norb):
-      out[i, i, j, j] = v_abcd[i, i, j, j]
-      out[i, j, j, i] = v_abcd[i, j, j, i]
-      out[i, j, i, j] = v_abcd[i, j, i, j]
-  return out
