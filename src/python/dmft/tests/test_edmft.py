@@ -18,10 +18,8 @@ limitations under the License.
 ==========================================================================
 """
 
-from array import array
 import os
 
-import numpy as np
 import pytest
 
 pytest.importorskip("triqs", reason="triqs is required for dmft tests")

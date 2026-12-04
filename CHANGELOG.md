@@ -13,11 +13,13 @@
 - `CPPDLR` CMake variable to configure against a local cppdlr source tree instead of the one fetched by `FetchContent`. (#51)
 - Linearized quasiparticle self-consistent GW (LQSGW), `run_lqsgw` in the Python API.
 - Linearized quasiparticle approximation of a Dyson-SCF solution as post-processing.
-- `coqui.dmft.make_density_density`, `make_kanamori`, `make_slater`: ModEST's interaction builders (same names and arguments) with the orbital-resolved product-basis tensor in place of (U, U', J); `make_slater` is the full tensor, the other two keep its density-density (and spin-flip, pair-hopping) terms. Equal to `triqs_modest`'s at its parameters (tested); `make_slater` and `make_kanamori` with spin flips are SU(2) invariant for any tensor. They replace `h_int`, `h_int_operator`, `h_int_density_density` and `h_int_slater`.
-- GW+EDMFT as a short Python loop (`examples/python_interface/dmft/gw_edmft/gw_edmft.py`) over `coqui.dmft.Lattice` (`start`, `local`, `embed`, `solve`: CoQuí's GW, the local G/W/V on one impurity DLR mesh pair, the GW double counting, damping and embedding), TRIQS/ModEST, and the solvers' own `solve_generic` (CT-HYB in DLR mode with Sigma = F G^-1; CT-SEG). Impurity helpers in `coqui.dmft`: `hybridization`, `bosonic_weiss`, `D0_iw`, `densities`, `self_energy`, `polarization`, `match_density`.
-- Causality guard of W_loc, the bosonic Weiss field and Pi_imp: a non-causal one is projected (adapol >= 0.2 pole compression, residues projected onto the causal cone), logged, and the run stops if the projection is still not causal.
-- `Lattice(interaction="full")`: GW+EDMFT with the full product-basis Pi_imp (an impurity solve keeping every element of the interaction; one impurity spanning the correlated space in its own order). The starting Pi, the double counting and `bosonic_weiss` follow the kind of Pi.
-- The DMFT checkpoint keeps the impurity problem of every iteration, `dmft/iter{n}/impurity_{i}/problem` (G_loc, G0, U, W_loc - V on the impurity DLR meshes, and V), and the convergence record its bosonic residual |W_loc - W_imp|.
+- GW+EDMFT as a short Python loop written out in the user's script (`examples/python_interface/dmft/gw_edmft/gw_edmft.py`). `coqui.dmft.Lattice` handles the lattice side in four steps: `start`, `local` (G_loc, W_loc, V per impurity), `embed` (double counting, mixing, checkpoint, `dmft_embed`) and `solve` (one GW iteration). The impurity side uses TRIQS/ModEST and each solver's own `solve_generic`, with helpers `hybridization`, `bosonic_weiss`, `D0_iw`, `densities`, `self_energy`, `polarization` and `match_density`.
+- `make_density_density`, `make_kanamori`, `make_slater`: ModEST's interaction builders (same names and arguments), built from the full orbital-resolved interaction tensor instead of (U, U', J).
+- Causality guard: a non-causal W_loc, bosonic Weiss field or Pi_imp is projected onto a causal one (adapol >= 0.2) and logged; the run stops if the projection fails.
+- `Lattice(interaction="full")`: GW+EDMFT with the full four-index Pi_imp instead of its density-density part.
+- The DMFT checkpoint saves each iteration's impurity problem (`dmft/iter{n}/impurity_{i}/problem`), and the convergence record adds |W_loc - W_imp|.
+- `dmft_embed` accepts k-dependent corrections in the local basis (Hartree-Fock and dynamic self-energy), for non-local methods; needs a mean field without k-point symmetry.
+- 2D `screen_type = "tanh_table"`: the tanh gate-screened kernel times a static screening s(Q) read from a table (host only).
 
 ### Improved
 
@@ -27,16 +29,17 @@
 
 ### API Updates
 
-- `match_density(..., mu0=0.0, dn_dmu=None, **solver_params)` returns `(levels, mu, dn_dmu)`: the search starts from the previous one's mu and slope, and its density solves run with the `solver_params` given.
-- `run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params)` runs the loop of `gw_edmft.py` on a `Lattice`; the params-dict interface, the `ImpuritySolver` backends (`solver.type`, `solver.mu_search`, `reuse_config`, the CT-INT backend), `solve_impurities_from_chkpt`, `DMFTState` and the user-set `causal_projection` bath fits are removed. The impurity results in the DMFT checkpoint are `Sigma_infty`, `Sigma_iw_data`, `Pi_iw_data`, their `_dc` terms, `convergence` and `density`.
-- The impurity levels are G0's exact first moment from its DLR coefficients (replacing `extract_h0_and_delta`'s two-point high-frequency estimate), and the Weiss fields and the Pi Dyson equation are evaluated at the impurity DLR nodes instead of the IAFT grid.
-
+- `run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params)` runs the `Lattice` loop above as one call, for any number of impurities; its params-dict interface is removed, and with it the `ImpuritySolver` backends (`solver.type`, `solver.mu_search`, `reuse_config`, the CT-INT backend), `solve_impurities_from_chkpt`, `DMFTState` and the user-set `causal_projection` bath fits. The impurity results in the DMFT checkpoint are `Sigma_infty`, `Sigma_iw_data`, `Pi_iw_data`, their `_dc` terms, `convergence` and `density`.
+- The impurity levels E_imp are now G0's exact first moment from its DLR coefficients instead of a two-point high-frequency estimate (`extract_h0_and_delta`); the Weiss fields are evaluated at the DLR nodes instead of the IAFT grid.
+- `match_density(..., mu0=0.0, dn_dmu=None, **solver_params)` returns `(levels, mu, dn_dmu)`, so each search can start from the previous one.
 - One input interface for every quasiparticle approximation: `qp_approx` selects the scheme (`"qp_eqn"` or `"lqp"`, replacing `qp_type`), and each scheme reads its controls from its own nested block, `qp_eqn` or `lqp`, instead of flat keys.
 - The flat quasiparticle-equation keys of `evgw`, `qpgw`, `downfold_1e`, `gw_downfold` and `band_interpolation` move into the `qp_eqn` block: `ac_alg` → `qp_eqn.ac_alg`, `Nfit`/`qp_Nfit` → `qp_eqn.ac_nfit`, `eta`/`qp_eta` → `qp_eqn.eta`, `off_diag_mode` → `qp_eqn.off_diag_mode`, `qp_tol` → `qp_eqn.tol`. 
 - `band_plot` no longer draws the legend: call `ax.legend()` after plotting.
 
 ### Fixed
 
+- NaNs from the CPU sparse kernels with beta = 0 (the output was scaled instead of overwritten).
+- Unit tests run in their own working directories, so `ctest -jN` no longer has them overwrite each other's files.
 - Wrong Wannier projectors from `wannier90` library mode when the outer disentanglement window excludes the lowest of the KS bands at some k-point.
 - Hang in `mlwf_h5_from_wannier90_output` with more than one MPI rank when no `.eig` file is present.
 - Wannier90 output files from `wannier90` library mode silently written to a truncated path outside `outdir` when `outdir/prefix` exceeds 50 characters; library mode now aborts instead.

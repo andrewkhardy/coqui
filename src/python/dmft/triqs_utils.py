@@ -42,12 +42,10 @@ This module relies on the TRIQS ecosystem, in particular:
 - `triqs.utility.mpi` for parallelism
 """
 import numpy as np
-from itertools import product
 
 from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq
 from triqs.mesh import MatsubaraFreq
 from triqs.operators import Operator, c_dag, c, util
-from triqs.operators.util.extractors import block_matrix_from_op, extract_U_dict2, dict_to_matrix
 from coqui import app_log
 
 
@@ -165,14 +163,6 @@ def _keep_terms(op, kinds, name):
     return kept
 
 
-def blk_h0_to_h0_operator(blk_h0, gf_struct, force_real=True):
-    h_loc0_mat = {block : blk_h0[ibl].real if force_real else blk_h0[ibl] for ibl, (block, _) in enumerate(gf_struct) }
-    c_dag_vec  = {block : np.matrix([[c_dag(block, o) for o in range(bl_size)]]) for block, bl_size in gf_struct }
-    c_vec      = {block : np.matrix([[c(block, o) for o in range(bl_size)]]) for block, bl_size in gf_struct }
-    return sum(c_dag_vec[block]*h_loc0_mat[block]*c_vec[block].T for block, bl_size in gf_struct)[0,0]
-
-
-
 def gf_dlr_from_ir(a_ir, iaft, mesh):
     """
     An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``, by the IAFT
@@ -239,26 +229,6 @@ def gf_dlr_to_ir_phsym(gf_dlr, iaft):
         "gf_dlr_to_ir_phsym: Gf statistics must be Boson"
     )
     return eval_on_points(gf_dlr, iaft.wn_mesh(stats='b', positive_only=True), "Boson", gf_dlr.mesh.beta)
-
-
-def blk_gf_to_blk_arr(block_gf):
-    blk_array = []
-    for blk_name, gf in block_gf:
-        blk_array.append(gf.data[:])
-    return blk_array
-
-
-def blk_gf_to_arr(block_gf, gf_struct):
-    blk_array = blk_gf_to_blk_arr(block_gf)
-    return blk_arr_to_arr(blk_array, gf_struct)
-
-
-def blk_gf_to_gf(blk_gf, gf_struct):
-    arr = blk_gf_to_arr(blk_gf, gf_struct)
-    target_shape = arr.shape[1:]
-    gf = Gf(mesh = blk_gf.mesh, target_shape=target_shape)
-    gf.data[:] = arr
-    return gf
 
 
 def blk_arr_to_arr(blk_array, gf_struct):
@@ -422,141 +392,6 @@ def arr_to_blk_arr(array, gf_struct):
         )
 
     return blk_array
-
-
-def symmetrize_blk_mat(blk_mat, deg_blk):
-    blk_mat_sym = blk_mat.copy()
-    for i, blks in enumerate(deg_blk):
-        blk_avg = np.sum(blk_mat[blks]) / len(blks)
-        for b in blks:
-            blk_mat_sym[b] = blk_avg
-    return blk_mat_sym
-
-
-def symmetrize_h0_op(h0_op, deg_blk, gf_struct):
-    h0_blk_mat = block_matrix_from_op(h0_op, gf_struct)
-    h0_blk_sym = symmetrize_blk_mat(h0_blk_mat, deg_blk)
-    return blk_h0_to_h0_operator(h0_blk_sym, gf_struct)
-
-
-def symmetrize_h_int_op(h_int_op, deg_blk, gf_struct):
-    # extract the density-density Coulomb matrix U_dd
-    u_dd = dict_to_matrix(extract_U_dict2(h_int_op), gf_struct=gf_struct)
-    n_orb = u_dd.shape[0]//2
-
-    for i, blks in enumerate(deg_blk):
-
-        u_diag_buffer, u_offdiag_buffer, up_diag_buffer, up_offdiag_buffer = 0.0, 0.0, 0.0, 0.0
-        diag_count, offdiag_count = 0, 0
-        diag_count_prime, offdiag_count_prime = 0, 0
-
-        # different treatment for same-spin and opposite-spin in case they are different
-        for b1, b2 in product(blks, repeat=2):
-            blk_name1, blk_name2 = gf_struct[b1][0], gf_struct[b2][0]
-            spin1, orb_blk1 = blk_name1.split('_')
-            spin2, orb_blk2 = blk_name2.split('_')
-
-            # same spin
-            if spin1 == spin2:
-                if orb_blk1 == orb_blk2:
-                    u_diag_buffer += u_dd[b1, b2]
-                    diag_count += 1
-                else:
-                    u_offdiag_buffer += u_dd[b1, b2]
-                    offdiag_count += 1
-            else:
-                if orb_blk1 == orb_blk2:
-                    up_diag_buffer += u_dd[b1, b2]
-                    diag_count_prime += 1
-                else:
-                    up_offdiag_buffer += u_dd[b1, b2]
-                    offdiag_count_prime += 1
-
-        for b1, b2 in product(blks, repeat=2):
-            blk_name1, blk_name2 = gf_struct[b1][0], gf_struct[b2][0]
-            spin1, orb_blk1 = blk_name1.split('_')
-            spin2, orb_blk2 = blk_name2.split('_')
-
-            if spin1 == spin2:
-                if orb_blk1 == orb_blk2 and diag_count > 0:
-                    u_dd[b1, b2] = u_diag_buffer / diag_count
-                elif orb_blk1 != orb_blk2 and offdiag_count > 0:
-                    u_dd[b1, b2] = u_offdiag_buffer / offdiag_count
-            else:
-                if orb_blk1 == orb_blk2 and diag_count_prime > 0:
-                    u_dd[b1, b2] = up_diag_buffer / diag_count_prime
-                elif orb_blk1 != orb_blk2 and offdiag_count_prime > 0:
-                    u_dd[b1, b2] = up_offdiag_buffer / offdiag_count_prime
-    
-    c_to_solver = get_c_to_solver_mapping(gf_struct)
-    U_same_spin = u_dd[:n_orb, :n_orb]
-    U_opposite_spin = u_dd[:n_orb, n_orb:]
-    h_int = util.h_int_density(['up', 'down'], n_orb, U=U_same_spin, Uprime=U_opposite_spin, 
-                               map_operator_structure=c_to_solver)
-    return h_int
-
-
-def symmetrize_blk2_gf(u_iw_blk_gf2, deg_blk, gf_struct):
-    u_iw_sym = u_iw_blk_gf2.copy()
-    # 'up_0', 'up_1', 'dn_0', 'dn_1'
-    for i, blks in enumerate(deg_blk):
-
-        # same-spin, same-orbital blocks
-        u_diag_buffer = u_iw_blk_gf2[gf_struct[blks[0]][0], gf_struct[blks[0]][0]].copy()
-        u_diag_buffer << 0.0
-        # opposite-spin, same-orbital blocks
-        up_diag_buffer = u_diag_buffer.copy()
-        # same-spin, off-diagonal orbital blocks
-        u_offdiag_buffer = u_diag_buffer.copy()
-        # opposite-spin, off-diagonal orbital blocks
-        up_offdiag_buffer = u_diag_buffer.copy()
-        diag_count, offdiag_count = 0, 0
-        diag_count_prime, offdiag_count_prime = 0, 0
-
-        # different treatment for same-spin and opposite-spin in case they are different
-        for b1, b2 in product(blks, repeat=2):
-            blk_name1, blk_name2 = gf_struct[b1][0], gf_struct[b2][0]
-            spin1, orb_blk1 = blk_name1.split('_')
-            spin2, orb_blk2 = blk_name2.split('_')
-
-            # same spin
-            if spin1 == spin2:
-                if orb_blk1 == orb_blk2:
-                    u_diag_buffer += u_iw_blk_gf2[blk_name1, blk_name2]
-                    diag_count += 1
-                else:
-                    u_offdiag_buffer += u_iw_blk_gf2[blk_name1, blk_name2]
-                    offdiag_count += 1
-            else:
-                if orb_blk1 == orb_blk2:
-                    up_diag_buffer += u_iw_blk_gf2[blk_name1, blk_name2]
-                    diag_count_prime += 1
-                else:
-                    up_offdiag_buffer += u_iw_blk_gf2[blk_name1, blk_name2]
-                    offdiag_count_prime += 1
-
-        for buffer, count in ((u_diag_buffer, diag_count), (up_diag_buffer, diag_count_prime),
-                              (u_offdiag_buffer, offdiag_count), (up_offdiag_buffer, offdiag_count_prime)):
-            if count > 0:
-                buffer /= count
-
-        for b1, b2 in product(blks, repeat=2):
-            blk_name1, blk_name2 = gf_struct[b1][0], gf_struct[b2][0]
-            spin1, orb_blk1 = blk_name1.split('_')
-            spin2, orb_blk2 = blk_name2.split('_')
-
-            if spin1 == spin2:
-                if orb_blk1 == orb_blk2:
-                    u_iw_sym[blk_name1, blk_name2] << u_diag_buffer
-                else:
-                    u_iw_sym[blk_name1, blk_name2] << u_offdiag_buffer
-            else:
-                if orb_blk1 == orb_blk2:
-                    u_iw_sym[blk_name1, blk_name2] << up_diag_buffer
-                else:
-                    u_iw_sym[blk_name1, blk_name2] << up_offdiag_buffer
-
-    return u_iw_sym
 
 
 def dlr_meshes(beta, dlr_wmax, dlr_eps):
