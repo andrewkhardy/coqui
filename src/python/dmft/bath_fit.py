@@ -37,8 +37,9 @@ import triqs.utility.mpi as mpi
 from triqs.gfs import make_gf_dlr
 from coqui import app_log
 
-# a violation above CAUSAL_TOL (relative to max |A|) fires the projection
+# a violation (relative to max |A|) above CAUSAL_TOL fires the projection; above CAUSAL_MAX it is an input error, not noise
 CAUSAL_TOL = 1e-5
+CAUSAL_MAX = 1e-2
 
 
 def _matrices(data):
@@ -83,9 +84,10 @@ def causality_violation(A):
     return max(v, 0.0) / scale
 
 
-def causal_fit(A):
+def causal_fit(A, violation):
     """
-    The causal projection of ``A`` (see the module docstring), on A's mesh.
+    The causal projection of ``A`` (see the module docstring), on A's mesh; ``violation`` is A's
+    ``causality_violation``.
 
     TRIQS's bosonic DLR coefficients c_l are those of A(tau) = -sum_l c_l K(tau, w_l) with the
     fermionic kernel K(tau, w) = e^{-w tau} / (1 + e^{-beta w}), which adapol compresses
@@ -93,8 +95,8 @@ def causal_fit(A):
     A(tau) = -sum_q s_q K(tau, q). At the bosonic frequencies a term is
     s_q tanh(beta q / 2) / (i nu - q) (-beta s_q / 2 delta_{nu,0} at q = 0), so A is causal exactly
     when every s_q is positive semidefinite: each s_q is replaced by its PSD part (Hermitian,
-    eigenvalues clipped at 0). The compression tolerance starts at the mesh's eps (relative) and is
-    raised tenfold until adapol meets it (noisy data need fewer, coarser poles), up to 10%.
+    eigenvalues clipped at 0). The compression tolerance starts at the larger of the mesh's eps and the
+    violation (relative: A is known no better) and is raised tenfold until adapol meets it, up to 10%.
     """
     try:
         from adapol import approx_sop_tol
@@ -106,7 +108,7 @@ def causal_fit(A):
     w = np.array([x.value for x in coef.mesh]) / beta
     C = _matrices(coef.data)
     scale = float(np.abs(A.data).max())
-    tol = A.mesh.eps * scale
+    tol = max(A.mesh.eps, violation) * scale
     while True:
         try:
             poles, residues, _ = approx_sop_tol(w, C, tol, beta)
@@ -132,9 +134,10 @@ def causal_fit(A):
 def causal_guard(A, name, extra_violation=None):
     """
     ``A`` itself if it is causal (``causality_violation`` and ``extra_violation`` at most
-    ``CAUSAL_TOL``), else its causal projection (``causal_fit``, on the master rank, broadcast), with a
-    log line naming the quantity, the violation before and after and the size of the change. Raises
-    RuntimeError if the projection is still not causal, ImportError if adapol is needed and missing.
+    ``CAUSAL_TOL``), else its causal projection (``causal_fit``, on the master rank, broadcast), with
+    log lines naming the quantity, the violation before and after and the size of the change. Raises
+    RuntimeError if the violation exceeds ``CAUSAL_MAX`` (a wrong input is not projected) or the
+    projection is still not causal, ImportError if adapol is needed and missing.
 
     Parameters
     ----------
@@ -149,11 +152,15 @@ def causal_guard(A, name, extra_violation=None):
     before = violation(A)
     if before <= CAUSAL_TOL:
         return A
-    fit = causal_fit(A) if mpi.is_master_node() else None
+    app_log(1, f"Causality guard: {name} violates causality by {before:.2e} (relative)\n")
+    if before > CAUSAL_MAX:
+        raise RuntimeError(f"causal_guard: {name} violates causality by {before:.2e} > {CAUSAL_MAX:.0e}, "
+                           "beyond noise: the input is wrong and is not projected")
+    fit = causal_fit(A, before) if mpi.is_master_node() else None
     fit = mpi.bcast(fit)
     after = violation(fit)
-    app_log(1, f"Causality guard: {name} violates causality by {before:.2e} (relative); after the causal "
-               f"projection {after:.2e}, max |change| {float(np.abs(fit.data - A.data).max()):.2e} Ha\n")
+    app_log(1, f"Causality guard: {name} after the causal projection {after:.2e}, "
+               f"max |change| {float(np.abs(fit.data - A.data).max()):.2e} Ha\n")
     if after > CAUSAL_TOL:
         raise RuntimeError(f"causal_guard: {name} is still not causal after the causal projection "
                            f"(violation {after:.2e} > {CAUSAL_TOL:.0e})")

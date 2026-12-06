@@ -51,7 +51,7 @@ from coqui.dmft.weiss import (get_proj_info, chemistry_to_product_basis, product
                               eval_hf_dc, eval_gw_dc_t, solve_gw_dc, embed_impurities,
                               hubbard_kanamori_coulomb, make_hermitian)
 from coqui.dmft.triqs_utils import (dlr_meshes, gf_dlr_from_ir, gf_dlr_to_ir, gf_dlr_to_ir_phsym,
-                                    blk_arr_to_arr, arr_to_blk_arr)
+                                    eval_on_points, blk_arr_to_arr, arr_to_blk_arr)
 from coqui.dmft.bath_fit import causal_guard
 from coqui.dmft.impurity import max_tau_norm
 from coqui.dmft.io import print_title_box, save_impurities, update_impurity_results_from_chkpt
@@ -161,7 +161,7 @@ class Lattice:
 
     # ------------------------------------------------------------------ the loop
 
-    def start(self):
+    def start(self, U=None):
         r"""
         The impurity self-energy and polarization the loop starts from, one ``(Sigma, Pi)`` per
         impurity, on the DLR meshes: those of the last iteration of ``chkpt_h5`` (a restart), else the
@@ -172,7 +172,13 @@ class Lattice:
             \Sigma^\infty_{imp} = \Sigma_H[\rho_{loc}; V + \mathcal{U}_0(0)] + \Sigma_X[\rho_{loc}; V], \quad
             \Pi_{imp} = \Pi_{RPA}[G_{loc}],
 
-        with :math:`\mathcal{U}_0 = W_{loc}[1 + \Pi_{RPA} W_{loc}]^{-1}`.
+        with :math:`\mathcal{U}_0 = W_{loc}[1 + \Pi_{RPA} W_{loc}]^{-1}`, or :math:`V + U` when ``U`` is given.
+
+        Parameters
+        ----------
+        U : list of Gf, optional
+            The interaction each impurity starts from (e.g. a cRPA), less V, on ``mesh_b`` (target
+            ``(n, n, n, n)``, product basis).
 
         Returns
         -------
@@ -189,11 +195,12 @@ class Lattice:
 
         app_log(1, "Starting from the local GW: Sigma_imp = Sigma_DC[G_loc], Pi_imp = Pi_RPA[G_loc].\n")
         iaft = self.iaft
-        for r, l in zip(self._results, self._locals()):
+        for i, (r, l) in enumerate(zip(self._results, self._locals())):
             G, W_t, V = l['G'], l['W_t'], l['V']
             pi_w = iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=self.density_only), 'b')
             pi_pb = density_density_to_product_basis(pi_w[:1]) if self.density_only else pi_w[:1]
-            u0 = compute_weiss_boson_w(V, iaft.tau_to_w_phsym(W_t, 'b')[:1], pi_pb)[0]
+            u0 = (compute_weiss_boson_w(V, iaft.tau_to_w_phsym(W_t, 'b')[:1], pi_pb)[0] if U is None
+                  else eval_on_points(U[i], [0], "Boson", self.mesh_b.beta)[0])
             r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(l['rho'], V, u0 + V), r['gf_struct'])
             r['Sigma_iw_data'] = arr_to_blk_arr(iaft.tau_to_w(eval_gw_dc_t(G, W_t), 'f'), r['gf_struct'])
             r['Pi_iw_data'] = r['Pi_iw_dc_data'] = [pi_w]

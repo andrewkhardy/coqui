@@ -368,20 +368,35 @@ namespace solvers {
                  "(This might give problems when the projection matrices are not unitary!)");
       auto G_tskIab = proj.downfold_k(G_tskij, mpi->comm);
       proj.upfold(sGG_tskij, G_tskIab);
-    } else if (scheme == 1) {
-      app_log(2, "Evaluate polarizability within the active space using KS bands having strong Wannier orbitals character at each k-point.\n"
-                 "(This is exact if the projection matrices are unitary)");
-      // construct sGG_tskij locally here:
-      // 1) Compute P_kij = C_kai.T.conj * C_kai
-      // 2) For each k-points, check the largest "nImpOrbs" diagonals
-      // 3) For those diagonals, set it to identity to P_kij_regularized
-      // 4) Set other entries to zero
+    } else if (scheme >= 1 and scheme <= 3) {
+      // G_C = R^dag G R, with R from P = C^dag C, the active-space projector in the band basis:
+      //   1 (crpa_ks):       1 on the nImpOrbs bands of largest active weight P_nn
+      //   2 (crpa_vasp):     those bands' rows of P (Kaltak's thesis, VASP)
+      //   3 (crpa_weighted): V diag(sqrt(p)) V^dag, V the eigenvectors of H - mu = i w_0 - G(i w_0)^-1 and p = diag(V^dag P V)
+      //                      (Sasioglu, Friedrich, Bluegel, PRB 83, 121101 (2011)). For a static G, Pi - Pi_C keeps each
+      //                      transition between eigenstates n -> m with weight 1 - p_n p_m >= 0: sign-definite, so U(i nu)
+      //                      is causal also when the active orbitals are entangled with other bands
+      if (scheme == 1)
+        app_log(2, "Evaluate polarizability within the active space using KS bands having strong Wannier orbitals character at each k-point.\n"
+                   "(This is exact if the projection matrices are unitary)");
+      else if (scheme == 2)
+        app_log(2, "Evaluate polarizability within the active space using the regularized projection matrices \n"
+                   "motivated by Merzuk Kaltak's thesis and VASP implementation. \n"
+                   "(This is exact if the projection matrices are unitary)");
+      else
+        app_log(2, "Evaluate polarizability within the active space with every band weighted by its active-orbital weight\n"
+                   "(Sasioglu, Friedrich, Bluegel 2011; exact if the projection matrices are unitary)");
       auto C_skIai = proj.C_skIai();
       auto W_rng = proj.W_rng();
       auto [ns, nkpts, nImps, nImpOrbs, nOrbs_W] = C_skIai.shape();
       auto nkpts_ibz = sGG_tskij.shape()[2];
       nda::array<ComplexType, 2> P_ij(nOrbs_W, nOrbs_W);
+      nda::array<ComplexType, 2> R_ij(nOrbs_W, nOrbs_W);
       nda::array<ComplexType, 2> G_tmp(nOrbs_W, nOrbs_W);
+      size_t nts = G_tskij.shape(0);
+      nda::array<ComplexType, 3> G_t(nts, nOrbs_W, nOrbs_W);
+      auto wn = _ft->wn_mesh_f();
+      long iw0 = std::distance(wn.begin(), std::find(wn.begin(), wn.end(), 1));
       auto GG_loc = sGG_tskij.local();
       sGG_tskij.win().fence();
       for (size_t skI=mpi->node_comm.rank(); skI<ns*nkpts_ibz*nImps; skI+=mpi->node_comm.size()) {
@@ -393,56 +408,32 @@ namespace solvers {
                         C_skIai(is,ik,imp,nda::ellipsis{}),
                         ComplexType(0.0), P_ij);
 
-        auto indices = find_largest_indices(P_ij, nImpOrbs);
-        P_ij() = 0.0;
-        for (int i=0; i<indices.size(); ++i)
-          P_ij(indices[i], indices[i]) = ComplexType(1.0);
-
-        size_t nts = G_tskij.shape(0);
-        for (size_t it=0; it<nts; ++it) {
-          nda::blas::gemm(G_tskij(it,is,ik,W_rng[imp],W_rng[imp]), P_ij, G_tmp);
-          nda::blas::gemm(ComplexType(1.0), nda::dagger(P_ij), G_tmp,
-                          ComplexType(0.0), GG_loc(it,is,ik,W_rng[imp],W_rng[imp]));
+        R_ij() = 0.0;
+        if (scheme == 3) {
+          for (size_t it=0; it<nts; ++it)
+            G_t(it, nda::ellipsis{}) = G_tskij(it,is,ik,W_rng[imp],W_rng[imp]);
+          _ft->tau_to_w(G_t, G_tmp, imag_axes_ft::fermion, iw0);
+          nda::matrix<ComplexType> H = -nda::inverse(nda::matrix<ComplexType>(G_tmp));
+          for (long i=0; i<nOrbs_W; ++i) H(i, i) += _ft->omega(1);
+          auto [e, V] = nda::linalg::eigenelements(nda::matrix<ComplexType>(0.5 * (H + nda::dagger(H))));
+          nda::matrix<ComplexType> PV(nOrbs_W, nOrbs_W), Vw = V;
+          nda::blas::gemm(P_ij, V, PV);
+          for (long n=0; n<nOrbs_W; ++n) {
+            double p = 0.0;
+            for (long i=0; i<nOrbs_W; ++i) p += std::real(std::conj(V(i, n)) * PV(i, n));
+            Vw(nda::range::all, n) *= std::sqrt(std::max(p, 0.0));
+          }
+          nda::blas::gemm(ComplexType(1.0), Vw, nda::dagger(V), ComplexType(0.0), R_ij);
+        } else {
+          for (int i : find_largest_indices(P_ij, nImpOrbs)) {
+            if (scheme == 1) R_ij(i, i) = ComplexType(1.0);
+            else R_ij(i, nda::range::all) = P_ij(i, nda::range::all);
+          }
         }
 
-      }
-      sGG_tskij.win().fence();
-
-    } else if (scheme == 2) {
-      app_log(2, "Evaluate polarizability within the active space using the regularized projection matrices \n"
-                 "motivated by Merzuk Kaltak's thesis and VASP implementation. \n"
-                 "(This is exact if the projection matrices are unitary)");
-      // construct sGG_tskij locally here:
-      // 1) Compute P_kij = C_kai.T.conj * C_kai
-      // 2) For each k-points, check the largest "nImpOrbs" diagonals
-      // 3) Construct regularized projection matrices
-      auto C_skIai = proj.C_skIai();
-      auto W_rng = proj.W_rng();
-      auto [ns, nkpts, nImps, nImpOrbs, nOrbs_W] = C_skIai.shape();
-      auto nkpts_ibz = sGG_tskij.shape()[2];
-      nda::array<ComplexType, 2> P_ij(nOrbs_W, nOrbs_W);
-      nda::array<ComplexType, 2> P_ij_reg(nOrbs_W, nOrbs_W);
-      nda::array<ComplexType, 2> G_tmp(nOrbs_W, nOrbs_W);
-      auto GG_loc = sGG_tskij.local();
-      sGG_tskij.win().fence();
-      for (size_t skI=mpi->node_comm.rank(); skI<ns*nkpts_ibz*nImps; skI+=mpi->node_comm.size()) {
-        size_t is = skI / (nkpts_ibz * nImps); // skI = is * nkpts_ibz*nImps + ik * nImps + imp
-        size_t ik = (skI / nImps) % nkpts_ibz;
-        size_t imp = skI % nImps;
-
-        nda::blas::gemm(ComplexType(1.0), nda::dagger(C_skIai(is,ik,imp,nda::ellipsis{})),
-                        C_skIai(is,ik,imp,nda::ellipsis{}),
-                        ComplexType(0.0), P_ij);
-
-        auto indices = find_largest_indices(P_ij, nImpOrbs);
-        P_ij_reg() = 0.0;
-        for (int i=0; i<indices.size(); ++i)
-          P_ij_reg(indices[i], nda::range::all) = P_ij(indices[i], nda::range::all);
-
-        size_t nts = G_tskij.shape(0);
         for (size_t it=0; it<nts; ++it) {
-          nda::blas::gemm(G_tskij(it,is,ik,W_rng[imp],W_rng[imp]), P_ij_reg, G_tmp);
-          nda::blas::gemm(ComplexType(1.0), nda::dagger(P_ij_reg), G_tmp,
+          nda::blas::gemm(G_tskij(it,is,ik,W_rng[imp],W_rng[imp]), R_ij, G_tmp);
+          nda::blas::gemm(ComplexType(1.0), nda::dagger(R_ij), G_tmp,
                           ComplexType(0.0), GG_loc(it,is,ik,W_rng[imp],W_rng[imp]));
         }
 

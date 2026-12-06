@@ -159,14 +159,14 @@ namespace methods {
     // Valid screen types (static to avoid repeated construction)
     static const std::unordered_set<std::string> valid_screen_types = {
       "gw_edmft", "gw_edmft_rpa", "gw_edmft_rpa_density", "gw_edmft_density",
-      "rpa", "crpa", "crpa_ks", "crpa_vasp", "crpa_edmft", "crpa_edmft_density"
+      "rpa", "crpa", "crpa_ks", "crpa_vasp", "crpa_weighted", "crpa_edmft", "crpa_edmft_density"
     };
 
     // Sanity checks
     utils::check(valid_screen_types.count(screen_type),
       "embed_eri_t::downfolding_wloc: invalid screen_type: {}. "
       "Acceptable options are \"gw_edmft\", \"gw_edmft_rpa\", \"gw_edmft_density\", "
-      "\"rpa\", \"crpa\", \"crpa_ks\", \"crpa_vasp\", \"crpa_edmft\", \"crpa_edmft_density\".",
+      "\"rpa\", \"crpa\", \"crpa_ks\", \"crpa_vasp\", \"crpa_weighted\", \"crpa_edmft\", \"crpa_edmft_density\".",
       screen_type);
 
     utils::check(_context == eri.mpi() && _context == mb_state.mpi,
@@ -413,11 +413,11 @@ namespace methods {
       std::string factorization_type, double thresh) {
 
     std::unordered_set<std::string> valid_screen_types = {
-      "bare", "crpa", "crpa_ks", "crpa_vasp", "crpa_edmft", "crpa_edmft_density"
+      "bare", "crpa", "crpa_ks", "crpa_vasp", "crpa_weighted", "crpa_edmft", "crpa_edmft_density"
     };
     utils::check(valid_screen_types.count(screen_type),
                  "embed_eri_t::downfolding_crpa: invalid screen_type: {}. "
-                 "Acceptable options are \"bare\", \"crpa\", \"crpa_ks\", \"crpa_vasp\", "
+                 "Acceptable options are \"bare\", \"crpa\", \"crpa_ks\", \"crpa_vasp\", \"crpa_weighted\", "
                  "\"crpa_edmft\", \"crpa_edmft_density\".", screen_type);
     utils::check(_context == eri.mpi() and _context == mb_state.mpi,
                  "embed_eri_t::downfolding_crpa: eri.mpi() and mb_state.mpi() must be the same as _context.");

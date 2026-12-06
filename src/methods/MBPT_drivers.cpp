@@ -566,7 +566,7 @@ downfold_coulomb_impl(eri_t &eri, MBState&& mb_state, ptree const& pt,
   auto greens_func_iteration = io::get_value_with_default<long>(pt, "greens_func_iteration", -1);
   auto screen_type = io::get_value<std::string>(
       pt, "screen_type", err+"screen_type. This parameter determines the type of screened interactions for the downfolded Hamiltonian. "
-                             "Valid types are \"crpa\", \"crpa_ks\", \"crpa_vasp\", "
+                             "Valid types are \"crpa\", \"crpa_ks\", \"crpa_vasp\", \"crpa_weighted\", "
                              "\"gw_edmft\", \"gw_edmft_rpa\", and \"gw_edmft_density\"");
   io::tolower(screen_type);
   auto permut_symm = io::get_value_with_default<bool>(pt, "permut_symm", true);
