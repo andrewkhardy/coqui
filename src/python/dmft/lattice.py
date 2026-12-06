@@ -371,7 +371,7 @@ class Lattice:
                           [np.asarray(s, dtype=complex) for s in r['Sigma_infty']]))
             pi = r['Pi_iw_dc_data' if self.screen_type == "rpa" else 'Pi_iw_data'][0]
             Pi.append(gf_dlr_from_ir(pi, self.iaft, self.mesh_b))
-        self._sigma = Sigma
+        self._sigma = list(Sigma)     # the caller replaces Sigma[i] with the solve's
         return Sigma, Pi
 
     def _damp(self):
