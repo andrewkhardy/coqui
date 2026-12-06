@@ -111,7 +111,9 @@ class Lattice:
     gw_mixing : float, optional
         Damping of the GW iteration. Default: ``mixing``.
     dlr_wmax, dlr_eps : float, optional
-        The impurity DLR meshes. Default: the GW checkpoint's IAFT ``wmax``, ``eps``.
+        The impurity DLR meshes. Default: the window the GW run asked for when its iaft ``wmax`` was unset
+        (``Mf.wmax``, from the band spectrum; pass the run's iaft ``wmax`` when it was set), not the checkpoint's,
+        which an IR basis rounds up to the next decade of beta wmax; and the checkpoint's ``eps``.
     """
 
     def __init__(self, thc, obe, E, *, prefix="coqui", outdir="./", chkpt_h5=None,
@@ -132,7 +134,7 @@ class Lattice:
                                     f"from a converged GW checkpoint")
         self.chkpt_h5 = self.coqui_h5 if chkpt_h5 is None else chkpt_h5
         self.iaft = IAFT.from_coqui_chkpt(self.coqui_h5, verbose=self.mpi.root())
-        self.mesh_f, self.mesh_b = dlr_meshes(self.iaft.beta, self.iaft.wmax if dlr_wmax is None else dlr_wmax,
+        self.mesh_f, self.mesh_b = dlr_meshes(self.iaft.beta, self.mf.wmax() if dlr_wmax is None else dlr_wmax,
                                               self.iaft.eps if dlr_eps is None else dlr_eps)
         self.spin_average = self.mf.nspin() == 1
         stage = {"outdir": outdir, "prefix": prefix}

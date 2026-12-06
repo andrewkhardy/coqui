@@ -154,6 +154,11 @@ static auto const fun_22 = c2py::dispatcher_f_kw_t{c2py::cmethod(
     [](coqui_py::Mf const &self) -> decltype(auto) { return self.qpts_ibz(); },
     "self")};
 
+// wmax
+static auto const fun_23 = c2py::dispatcher_f_kw_t{c2py::cmethod(
+    [](coqui_py::Mf const &self) -> decltype(auto) { return self.wmax(); },
+    "self")};
+
 static const auto doc_d_0 = fun_0.doc(R"DOC()DOC");
 static const auto doc_d_1 = fun_1.doc(R"DOC()DOC");
 static const auto doc_d_2 = fun_2.doc(R"DOC()DOC");
@@ -177,6 +182,7 @@ static const auto doc_d_19 = fun_19.doc(R"DOC()DOC");
 static const auto doc_d_20 = fun_20.doc(R"DOC()DOC");
 static const auto doc_d_21 = fun_21.doc(R"DOC()DOC");
 static const auto doc_d_22 = fun_22.doc(R"DOC()DOC");
+static const auto doc_d_23 = fun_23.doc(R"DOC()DOC");
 
 // ----- Method table ----
 template <>
@@ -227,6 +233,8 @@ PyMethodDef c2py::tp_methods<coqui_py::Mf>[] = {
      doc_d_21.c_str()},
     {"qpts_ibz", (PyCFunction)c2py::pyfkw<fun_22>, METH_VARARGS | METH_KEYWORDS,
      doc_d_22.c_str()},
+    {"wmax", (PyCFunction)c2py::pyfkw<fun_23>, METH_VARARGS | METH_KEYWORDS,
+     doc_d_23.c_str()},
     {nullptr, nullptr, 0, nullptr} // Sentinel
 };
 

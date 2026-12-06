@@ -70,6 +70,8 @@ namespace coqui_py {
     auto nbnd() const { return _mf->nbnd(); }
     auto nspin() const { return _mf->nspin(); }
     auto npol() const { return _mf->npol(); }
+    // the imaginary-axis window an MBPT run on this mean field asks for when iaft wmax is unset
+    auto wmax() const { return mf::wmax_from_mf(*_mf); }
 
     /* FFT grid */
     auto ecutrho () const { return _mf->ecutrho(); }
