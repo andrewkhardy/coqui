@@ -16,7 +16,7 @@ from coqui.dmft.impurity import hybridization, D0_iw, self_energy, polarization,
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater
 from coqui.dmft.weiss import (compute_weiss_boson_w, compute_weiss_boson_causal, eval_pi_rpa, eval_pi_rpa_q,
                               density_density_to_product_basis, embed_impurities)
-from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
+from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL, CAUSAL_MAX
 from coqui.dmft.triqs_utils import eval_on_points
 
 BETA = 20.0
@@ -262,15 +262,19 @@ def test_polarization_dyson():
 
 
 def test_causality_guard():
-    """A causal screening passes the guard unchanged (no adapol needed); a positive bump violates it, and
-    its projection is causal."""
+    """A causal screening passes the guard unchanged (no adapol needed); a small positive bump violates it, and
+    its projection is causal; a large one raises."""
     A = Gf(mesh=MESH_B, target_shape=(2, 2))
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7) + screening([[0.2, 0.0], [0.0, 0.4]], 2.0)
     assert causality_violation(A) <= CAUSAL_TOL
     assert causal_guard(A, "causal") is A
+    C = A.copy()
+    C.data[:, 0, 0] += 0.05
+    with pytest.raises(RuntimeError):
+        causal_guard(C, "wrong")
     B = A.copy()
-    B.data[:, 0, 0] += 0.05
-    assert causality_violation(B) > CAUSAL_TOL
+    B.data[:, 0, 0] += 0.02
+    assert CAUSAL_TOL < causality_violation(B) < CAUSAL_MAX
     pytest.importorskip("adapol")
     assert causality_violation(causal_guard(B, "bumped")) <= CAUSAL_TOL
 
