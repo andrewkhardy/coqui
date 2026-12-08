@@ -12,9 +12,10 @@ from triqs.gfs import Gf, BlockGf, MeshDLRImFreq, make_gf_dlr
 from triqs.operators import n
 from triqs.solver_utils import SolverResults, polarization as charge_polarization
 
-from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
+from coqui.dmft.impurity import hybridization, D0_iw, self_energy, polarization, match_density
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater
-from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
+from coqui.dmft.weiss import (compute_weiss_boson_w, compute_weiss_boson_causal, eval_pi_rpa, eval_pi_rpa_q,
+                              density_density_to_product_basis, embed_impurities)
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL
 from coqui.dmft.triqs_utils import eval_on_points
 
@@ -52,7 +53,7 @@ def test_hybridization_levels_are_g0_first_moment():
 
 
 def test_bosonic_weiss_formula():
-    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V; bosonic_weiss with Pi = 0 returns W_loc - V itself."""
+    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V."""
     rng = np.random.default_rng(3)
     nb = 2
     V = rng.random((nb,) * 4)
@@ -64,23 +65,39 @@ def test_bosonic_weiss_formula():
     for k in range(4):
         ref = Wf[k] @ np.linalg.inv(np.eye(nb * nb) + Pf[k] @ Wf[k])
         assert np.allclose(U[k].reshape(nb * nb, nb * nb) + V.reshape(nb * nb, nb * nb), ref)
-    Wloc = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
-    Wloc.data[:, 0, 0, 0, 0] = screening([[0.5]], 1.0)[:, 0, 0]
-    Pi = Gf(mesh=MESH_B, target_shape=(1, 1))
-    out = bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)
-    assert np.allclose(out.data, Wloc.data)
 
 
-def test_bosonic_weiss_full_pi():
-    """A product-basis Pi equal to a density-density one put in the product basis gives the same U."""
-    V = density_density_to_product_basis(np.array([[2.0, 1.0], [1.0, 2.0]]))
-    Wloc = Gf(mesh=MESH_B, target_shape=(2,) * 4)
-    Wloc.data[:] = density_density_to_product_basis(screening([[0.5, 0.2], [0.2, 0.4]], 1.0))
-    Pi_dd = Gf(mesh=MESH_B, target_shape=(2, 2))
-    Pi_dd.data[:] = screening([[0.03, 0.01], [0.01, 0.02]], 1.0)
-    Pi_pb = Gf(mesh=MESH_B, target_shape=(2,) * 4)
-    Pi_pb.data[:] = density_density_to_product_basis(Pi_dd.data)
-    assert np.allclose(bosonic_weiss(Wloc, V, Pi_dd).data, bosonic_weiss(Wloc, V, Pi_pb).data)
+def test_causal_weiss_local_limit():
+    """A q-independent Pi gives the local Weiss field W_loc [1 + Pi W_loc]^-1."""
+    rng = np.random.default_rng(5)
+    nw, nq, nb = 3, 7, 2
+    W = rng.random((nw, nq) + (nb,) * 4)
+    P = np.repeat(-rng.random((nw, 1) + (nb,) * 4), nq, axis=1)
+    ref = compute_weiss_boson_w(np.zeros((nb,) * 4), W.mean(1), P[:, 0])
+    assert np.allclose(compute_weiss_boson_causal(W, P), ref)
+
+
+def test_causal_weiss_strong_screening():
+    """One mode, W(q) = Wt/(1 - Wt Pi) with a long-range Wt and a non-local Pi: the local formula turns
+    negative, the causal one stays positive and tends to the harmonic average of Wt."""
+    q = np.linspace(0.05, 1.0, 40)
+    Wt = 1.0 / q
+    Pi = -200.0 * (1 + 0.3 * np.cos(np.pi * q))
+    W = (Wt / (1 - Wt * Pi))[None, :, None, None, None, None]
+    P = Pi[None, :, None, None, None, None]
+    local = compute_weiss_boson_w(np.zeros((1,) * 4), W.mean(1), P.mean(1))
+    causal = compute_weiss_boson_causal(W, P)
+    assert local.ravel()[0] < 0 < causal.ravel()[0]
+    assert np.isclose(causal.ravel()[0], 1 / np.mean(1 / Wt), rtol=0.1)
+
+
+def test_pi_rpa_q_average_is_local():
+    """The q average of eval_pi_rpa_q is eval_pi_rpa of the local G."""
+    rng = np.random.default_rng(9)
+    nt, nk, nb = 6, 4, 2
+    G = rng.random((nt, 1, nk, nb, nb)) + 1j * rng.random((nt, 1, nk, nb, nb))
+    qk = np.array([[(k - q) % nk for k in range(nk)] for q in range(nk)])
+    assert np.allclose(eval_pi_rpa_q(G, qk).mean(1), eval_pi_rpa(G.mean(2)))
 
 
 class _Embedding:

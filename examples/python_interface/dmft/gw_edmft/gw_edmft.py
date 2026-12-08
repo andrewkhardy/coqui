@@ -29,12 +29,11 @@ mu = (0.0, None)                                      # (mu_imp, dN/dmu) of the 
 
 Sigma, Pi = gw.start()                                # local GW: Sigma_imp = Sigma_DC, Pi_imp = Pi_DC
 for it in range(5):
-    U = []
+    U = gw.bosonic_weiss()                            # causal Weiss field of W(q), Pi(q); U = Weiss - V
     for i, (Gloc, Wloc, V) in enumerate(gw.local()):  # per impurity, on the DLR meshes
         deg = M.analyze_degenerate_blocks(Gloc)
         Delta, Eimp = cd.hybridization(Gloc, Sigma[i])   # G0^-1 = Gloc^-1 + Sigma_imp = iw - Eimp - Delta
         Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
-        U.append(cd.bosonic_weiss(Wloc, V, Pi[i]))       # Weiss^-1 = Wloc^-1 + Pi_imp; U = Weiss - V
         dims = [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")]   # ModEST's blocks up_0, up_1, ...
         h_int = cd.make_density_density(["up", "down"], dims, V)          # or cd.make_kanamori, cd.make_slater
         D0 = cd.D0_iw(U[i], Gloc)
