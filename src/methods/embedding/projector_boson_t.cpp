@@ -61,8 +61,8 @@ namespace methods {
     }
     sB_qIPab.win().fence();
     sB_qIPab.all_reduce();
-    if (mpi->node_comm.root())
-      B_qIPab() /= nqpts;
+    if (mpi->node_comm.root())   // average over spin channels: B is one orbital pair's density, as V_abcd and the
+      B_qIPab() /= nqpts * ns;   // spin-summed Pi_imp it upfolds assume (summed, ns = 2 made V, W and Pi 4x)
     mpi->node_comm.barrier();
 
     return sB_qIPab;
@@ -136,8 +136,8 @@ namespace methods {
     }
     sB_qIPab.win().fence();
     sB_qIPab.all_reduce();
-    if (mpi->node_comm.root())
-      B_qIPab() /= nqpts;
+    if (mpi->node_comm.root())   // average over spin channels: B is one orbital pair's density, as V_abcd and the
+      B_qIPab() /= nqpts * ns;   // spin-summed Pi_imp it upfolds assume (summed, ns = 2 made V, W and Pi 4x)
     mpi->node_comm.barrier();
 
     return sB_qIPab;
