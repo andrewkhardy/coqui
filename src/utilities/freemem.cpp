@@ -22,6 +22,10 @@
 #ifdef __linux__
 #include <sys/sysinfo.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <algorithm>
+#include <fstream>
+#include <string>
 #endif
 #include "IO/app_loggers.h"
 #if defined(ENABLE_CUDA)
@@ -33,10 +37,21 @@ namespace utils {
 std::size_t freemem()
 {
 #ifdef __linux__
+  // node memory, capped by /dev/shm (MPI shared windows) and every cgroup v2 limit above this process (Slurm, systemd)
   struct sysinfo si;
   sysinfo(&si);
-  si.freeram += si.bufferram;
-  return si.freeram >> 20;
+  std::size_t mem = (si.freeram + si.bufferram) * si.mem_unit;
+  struct statvfs shm;
+  if (statvfs("/dev/shm", &shm) == 0) mem = std::min<std::size_t>(mem, shm.f_bavail * shm.f_frsize);
+  std::ifstream cg("/proc/self/cgroup");
+  std::string line, path;
+  while (std::getline(cg, line)) if (line.rfind("0::", 0) == 0) path = line.substr(3);
+  for (; !path.empty(); path.resize(path.find_last_of('/'))) {
+    std::ifstream fmax("/sys/fs/cgroup" + path + "/memory.max"), fcur("/sys/fs/cgroup" + path + "/memory.current");
+    std::size_t max, cur;  // memory.max "max" (no limit) fails to parse
+    if (fmax >> max and fcur >> cur) mem = std::min(mem, max - std::min(cur, max));
+  }
+  return mem >> 20;
 #else
   return 0;
 #endif
