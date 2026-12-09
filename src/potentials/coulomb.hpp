@@ -45,7 +45,7 @@ namespace pots
  * - cutoff = 1e-8, Cutoff for small-G limit. For |G|< cutoff, v[g] = 0.0;
  * - screen_type = "none". Screening type. Choices: {"none", "yukawa", "erfc", "erf", "tanh", "tanh_table"}
  * - screen_length = 1.0. Screening length. Used depends on screen_type.
- * - screen_table = "". HDF5 file of "tanh_table" (host only): datasets s (2R+1, 2R+1), N, R, tail_c.
+ * - screen_table = "". HDF5 file of "tanh_table" (host only): datasets s (2R+1, 2R+1), N, R, tail_c, optional tail_c1 (bohr).
  *
  * In 3d:
  *   - "none":    v(G, kp, kq) = 4*pi / |G + kp - kq|^2
@@ -57,7 +57,7 @@ namespace pots
  *   - "none":    v(G, kp, kq) = 2*pi*Lz / |G + kp - kq|
  *   - "tanh":    v(G, kp, kq) = 2*pi*Lz / |G + kp - kq| * tanh( |G + kp - kq| * screen_length ) 
  *   - "tanh_table": "tanh" times s(Q), Q = G + kp - kq = (m1 b1 + m2 b2)/N, s(m1 + R, m2 + R) from screen_table
- *                 where tabulated (not NaN), else 1/(1 + tail_c tanh(|Q| screen_length)). A static, diagonal
+ *                 where tabulated (not NaN), else 1/(1 + (tail_c + tail_c1 |Q|) tanh(|Q| screen_length)). A static, diagonal
  *                 screened interaction W(Q) = v(Q) s(Q), e.g. a constrained RPA of the states outside the basis.
  */
 class coulomb_t
@@ -106,6 +106,7 @@ class coulomb_t
         h5::h5_read(grp, "N", table.N);
         h5::h5_read(grp, "R", table.R);
         h5::h5_read(grp, "tail_c", table.tail_c);
+        if(grp.has_key("tail_c1")) h5::h5_read(grp, "tail_c1", table.tail_c1);
         utils::check( table.N > 0 and table.s.shape() == std::array<long,2>{2*table.R+1, 2*table.R+1},
                       "Error in coulomb_t: {} holds s of shape ({},{}) for R = {}, N = {}.",
                       screen_table, table.s.shape()[0], table.s.shape()[1], table.R, table.N);
@@ -125,7 +126,7 @@ class coulomb_t
     app_log(2,"  screen_type   = {}",screen_type);
     if(screen_type != "none")  app_log(2,"  screen_length = {}",screen_length);
     if(screen_type == "tanh_table")
-      app_log(2,"  screen_table  = {} (N = {}, R = {}, tail_c = {})",screen_table,table.N,table.R,table.tail_c);
+      app_log(2,"  screen_table  = {} (N = {}, R = {}, tail_c = {}, tail_c1 = {})",screen_table,table.N,table.R,table.tail_c,table.tail_c1);
     app_log(2,"");
   }
 

@@ -43,13 +43,14 @@ namespace pots::detail
 
 /*
  * Tabulated screening factor of the 2D kernel "tanh_table": s(Q) on the fine lattice Q = (m1 b1 + m2 b2)/N
- * (s(m1 + R, m2 + R), NaN where not tabulated), and 1/(1 + tail_c tanh(|Q| d)) elsewhere. lattv rows are the
+ * (s(m1 + R, m2 + R), NaN where not tabulated), and 1/(1 + (tail_c + tail_c1 |Q|) tanh(|Q| d)) elsewhere (Dirac seas:
+ * tail_c; 2D dielectric sheets of polarizability chi, e.g. TMD layers: tail_c1 = 2 pi chi / epsilon). lattv rows are the
  * lattice vectors, so m_i = N Q.a_i/(2 pi); a Q off that lattice is an error.
  */
 struct screen_table_t {
   nda::array<double, 2> s;
   long N = 0, R = 0;
-  double tail_c = 0.0;
+  double tail_c = 0.0, tail_c1 = 0.0;
   nda::stack_array<double, 3, 3> lattv;
 
   double factor(double gx, double gy, double gm, double d) const
@@ -64,7 +65,7 @@ struct screen_table_t {
       double v = s(m1 + R, m2 + R);
       if (not std::isnan(v)) return v;
     }
-    return 1.0 / (1.0 + tail_c * std::tanh(gm * d));
+    return 1.0 / (1.0 + (tail_c + tail_c1 * gm) * std::tanh(gm * d));
   }
 };
 
