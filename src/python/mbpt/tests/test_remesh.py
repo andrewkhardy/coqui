@@ -67,7 +67,7 @@ def test_remesh_onto_dlr(src):
         a, b = os.path.join(d, "a.mbpt.h5"), os.path.join(d, "b.mbpt.h5")
         write_chkpt(a, old, eps)
         err = remesh_checkpoint(a, b, new)
-        assert err < 1e3 * max(old.eps, new.eps)
+        assert err < 1e-12
         assert IAFT.from_coqui_chkpt(b, verbose=False) == new
         with HDFArchive(b, 'r') as ar:
             it = ar['scf']['iter3']

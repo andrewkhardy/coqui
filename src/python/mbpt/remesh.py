@@ -37,13 +37,14 @@ def remesh_checkpoint(src, dst, iaft):
 
     G(tau) and Sigma(tau) are evaluated at the new tau nodes from src's own basis; F, the density matrix and
     mu are copied, as are ``system`` and ``mean_field``. Raises if either does not round-trip back to src's
-    nodes to 1e3 x the coarser eps of the two grids (relative to its largest element): weight outside the
-    new grid's window. Returns that worst round-trip error."""
+    nodes to 1e-6 (relative to its largest element): weight outside the new grid's window misses by >= 1e-5,
+    while a converged run's own noise (~1e-9 for IR) only seeds the first iteration, which rebuilds Sigma.
+    Returns that worst round-trip error."""
     old = IAFT.from_coqui_chkpt(src, verbose=False)
     if not np.isclose(old.beta, iaft.beta, rtol=1e-14, atol=0):
         raise ValueError(f"remesh_checkpoint: beta {iaft.beta} differs from the checkpoint's {old.beta}")
     tau_old, tau_new = old.tau_mesh('f'), iaft.tau_mesh('f')
-    tol = 1e3 * max(old.eps, iaft.eps)
+    tol = 1e-6
     with h5py.File(src, 'r') as f, h5py.File(dst, 'w') as g:
         n = int(f['scf/final_iter'][()])
         it = f[f'scf/iter{n}']
