@@ -164,35 +164,6 @@ def eval_pi_rpa(G_tsab, *, density_only=False):
     return pi_t
 
 
-def eval_pi_rpa_q(G_tskab, qk_to_k2):
-    """
-    The q-resolved eval_pi_rpa in the product basis, Pi_abcd(q, t) = sum_k G_bd(k, t) G_ca(k - q, -t) / nk
-    (CoQui's pairs, qk_to_k2[q, k] = k - q), on the first half of the tau mesh; its q average is eval_pi_rpa.
-    """
-    nts, nspin, nk = G_tskab.shape[:3]
-    spin_factor = (-2.0 if nspin == 1 else -1.0) / nk
-    return np.array([spin_factor * np.einsum('skbd,sqkca->qabcd', G_tskab[t], G_tskab[nts - t - 1][:, qk_to_k2],
-                                             optimize=True)
-                     for t in range((nts + 1) // 2)])
-
-
-def compute_weiss_boson_causal(W_wqabcd, Pi_wqabcd):
-    """
-    The causal bosonic Weiss field (Backes, Sim, Biermann, PRB 105, 245115; Chen, Petocchi, Werner,
-    PRB 105, 085102, Eqs. 6-7) from the q-resolved lattice W and Pi, product basis:
-
-        U = <W> - <W Pi> [<Pi> + <Pi W Pi>]^-1 <Pi W>,  <.> the q average,
-
-    = W_loc [1 + Pi W_loc]^-1 for a q-independent Pi, and causal when Pi(q) is not
-    (quantum_espresso/Materials/notes/downfolding.tex, sec:causalU).
-    """
-    nw, nq, n = W_wqabcd.shape[:3]
-    W, P = W_wqabcd.reshape(nw, nq, n * n, n * n), Pi_wqabcd.reshape(nw, nq, n * n, n * n)
-    WP, PW = W @ P, P @ W
-    M = P.mean(1) + (PW @ P).mean(1)
-    return (W.mean(1) - WP.mean(1) @ np.linalg.solve(M, PW.mean(1))).reshape(nw, n, n, n, n)
-
-
 def eval_hf_dc(Dm_sab, V_abcd, U0_abcd):
     """
     Evaluate the Hartree and exchange contributions to the self-energy.

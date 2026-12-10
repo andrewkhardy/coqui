@@ -24,7 +24,7 @@ examples/python_interface/dmft/gw_edmft/gw_edmft.py, for any number of impuritie
 """
 import triqs_modest as M
 
-from coqui.dmft.impurity import hybridization, D0_iw, self_energy, polarization, match_density
+from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
 from coqui.dmft.triqs_utils import make_density_density
 
 
@@ -64,11 +64,12 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
     mu = [(0.0, None)] * gw.E.n_impurities
     Sigma, Pi = gw.start()
     for _ in range(niter):
-        U = gw.bosonic_weiss()
+        U = []
         for i, (Gloc, Wloc, V) in enumerate(gw.local()):
             deg = M.analyze_degenerate_blocks(Gloc)
             Delta, Eimp = hybridization(Gloc, Sigma[i])
             Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
+            U.append(bosonic_weiss(Wloc, V, Pi[i]))
             h = make_density_density(["up", "down"], [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")], V)
             D0 = D0_iw(U[i], Gloc)
             if solve_density is not None:
