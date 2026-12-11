@@ -36,7 +36,7 @@ from coqui import app_log
 from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
                               dynamic_4idx_u_to_dd_basis)
 from coqui.dmft.triqs_utils import _outside_density_density
-from coqui.dmft.bath_fit import causal_guard
+from coqui.dmft.bath_fit import causal_guard, causality_violation, CAUSAL_TOL
 
 # G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
 # represents G0, so its first moment, the impurity levels, is exact
@@ -100,7 +100,9 @@ def bosonic_weiss(Wloc, V, Pi):
         \qquad U(i\nu) = \mathcal{U}(i\nu) - V,
 
     with W_loc = V + ``Wloc``, as (n^2, n^2) matrices in the product basis at each bosonic DLR node
-    (a density-density Pi_imp is put in the product basis first). Guarded: a non-causal U is projected (``bath_fit.causal_guard``).
+    (a density-density Pi_imp is put in the product basis first). Not projected: the local unscreening of a
+    causal W_loc can be non-causal in a metal (Sr2RuO4 t2g: 3.5e-2 in the charge channel), so U is the
+    equations' own and its ``causality_violation`` is logged.
 
     Parameters
     ----------
@@ -119,7 +121,10 @@ def bosonic_weiss(Wloc, V, Pi):
     U = Wloc.copy()
     pi_pb = density_density_to_product_basis(Pi.data) if len(Pi.target_shape) == 2 else Pi.data
     U.data[:] = compute_weiss_boson_w(V, Wloc.data, pi_pb)
-    return causal_guard(U, "U = bosonic Weiss field - V")
+    violation = causality_violation(U)
+    if violation > CAUSAL_TOL:
+        app_log(1, f"bosonic_weiss: U violates causality by {violation:.2e} (relative), not projected\n")
+    return U
 
 
 def D0_iw(U, Gloc, screen_j=False):

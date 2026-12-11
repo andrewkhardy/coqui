@@ -52,7 +52,8 @@ def test_hybridization_levels_are_g0_first_moment():
 
 
 def test_bosonic_weiss_formula():
-    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V; bosonic_weiss with Pi = 0 returns W_loc - V itself."""
+    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V; bosonic_weiss with Pi = 0 returns W_loc - V itself,
+    a non-causal one too (not projected)."""
     rng = np.random.default_rng(3)
     nb = 2
     V = rng.random((nb,) * 4)
@@ -69,6 +70,9 @@ def test_bosonic_weiss_formula():
     Pi = Gf(mesh=MESH_B, target_shape=(1, 1))
     out = bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)
     assert np.allclose(out.data, Wloc.data)
+    Wloc.data[:] += 0.05
+    assert causality_violation(Wloc) > CAUSAL_MAX
+    assert np.allclose(bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi).data, Wloc.data)
 
 
 def test_bosonic_weiss_full_pi():

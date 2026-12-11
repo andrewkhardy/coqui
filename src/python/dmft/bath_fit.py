@@ -19,7 +19,7 @@ limitations under the License.
 """
 
 """
-The causality guard of the bosonic quantities of GW+EDMFT (W_loc - V, U = Weiss - V, Pi_imp).
+The causality guard of the bosonic quantities of GW+EDMFT (W_loc - V, Pi_imp; U = Weiss - V is only measured).
 
 Each is, when causal, a particle-hole symmetric bosonic response of one sign,
 
