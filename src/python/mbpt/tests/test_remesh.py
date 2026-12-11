@@ -60,9 +60,10 @@ def write_chkpt(path, ft, eps):
 @pytest.mark.parametrize("src", [dict(basis="ir", prec="high"), dict(basis="dlr", prec="high")])
 def test_remesh_onto_dlr(src):
     """IR and DLR (eps 1e-13) checkpoints onto DLR at eps 1e-15: G and Sigma equal the exact pole sums at
-    the new nodes, the rest is copied, the eps_inv_head diagnostics are dropped, and the stored grid loads back."""
+    the new nodes, the rest is copied, the eps_inv_head diagnostics are dropped, and the stored grid loads back,
+    with beta and wmax as the doubles C++ read_iaft reads, even when given as integers."""
     eps = np.array([[-3.0, 0.4, 2.5], [-1.0, 0.05, 7.0], [0.9, -6.0, 0.2]])
-    old, new = IAFT(BETA, 10.0, verbose=False, **src), IAFT(BETA, 10.0, eps=1e-15, basis="dlr", verbose=False)
+    old, new = IAFT(BETA, 10.0, verbose=False, **src), IAFT(int(BETA), 10, eps=1e-15, basis="dlr", verbose=False)
     with tempfile.TemporaryDirectory() as d:
         a, b = os.path.join(d, "a.mbpt.h5"), os.path.join(d, "b.mbpt.h5")
         write_chkpt(a, old, eps)
@@ -79,6 +80,7 @@ def test_remesh_onto_dlr(src):
             assert 'eps_inv_head_t' not in it
         with h5py.File(a, 'r') as f, h5py.File(b, 'r') as g:
             assert dict(f['scf/iter3/G_tskij'].attrs) == dict(g['scf/iter3/G_tskij'].attrs)
+            assert all(g[f'imaginary_fourier_transform/{k}'].dtype == np.float64 for k in ('beta', 'wmax'))
 
 
 def test_remesh_raises_outside_window():

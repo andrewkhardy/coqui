@@ -147,7 +147,7 @@ class _IAFTIRAdapter(object):
         """
         import sparse_ir
 
-        self.beta = beta
+        self.beta = float(beta)
 
         if eps is not None and (prec is None or prec == "custom"):
             if not isinstance(eps, (float, int)):

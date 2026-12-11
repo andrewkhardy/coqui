@@ -141,9 +141,9 @@ class _IAFTCppAdapter(object):
             ) from _IAFT_CPP_IMPORT_ERROR
 
         self.basis = basis
-        self.beta = beta
-        self.lmbda = wmax * beta
-        self.wmax = wmax
+        self.beta = float(beta)
+        self.wmax = float(wmax)
+        self.lmbda = self.wmax * self.beta
 
         # Create C++ IAFT instance with selected C++ basis backend
         build_with_eps = (eps is not None) and (prec is None or prec == "custom")
