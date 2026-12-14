@@ -13,7 +13,7 @@ from triqs.operators import n
 from triqs.solver_utils import SolverResults, polarization as charge_polarization
 
 from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
-from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater
+from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater, blk_arr_to_arr
 from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL, CAUSAL_MAX
 from coqui.dmft.triqs_utils import eval_on_points
@@ -88,11 +88,18 @@ def test_bosonic_weiss_full_pi():
 
 
 class _Embedding:
-    """One impurity spanning the correlated space in its own order: embed is the identity."""
+    """One impurity spanning the correlated space in its own order: embed is the identity, or with a gf_struct
+    (the one-particle embedding) joins the impurity's blocks per spin."""
     n_impurities = 1
 
+    def __init__(self, gf_struct=None):
+        self.gf_struct = gf_struct
+
     def embed(self, per_impurity):
-        return per_impurity[0]
+        if self.gf_struct is None:
+            return per_impurity[0]
+        a = blk_arr_to_arr(per_impurity[0], self.gf_struct)
+        return [a[..., s, :, :] for s in range(a.shape[-3])]
 
 
 def test_embed_impurities_full_and_density_pi():
@@ -107,6 +114,10 @@ def test_embed_impurities_full_and_density_pi():
     dd = rng.random((3, 2, 2))
     _, _, pi = embed_impurities(E, E, [dict(base, Pi_iw_data=[dd], Pi_iw_dc_data=[dd])])
     assert np.allclose(pi["imp"], density_density_to_product_basis(dd))
+    blocks = [("up_0", 1), ("up_1", 1), ("down_0", 1), ("down_1", 1)]     # one block per orbital (Sr2RuO4 t2g)
+    one = {k: [x[..., i:i + 1, i:i + 1] for x in v[:1] for i in range(2)] * 2 for k, v in base.items() if k != "gf_struct"}
+    _, _, pi = embed_impurities(_Embedding(blocks), E, [dict(one, gf_struct=blocks, Pi_iw_data=[full[0]], Pi_iw_dc_data=[full[1]])])
+    assert np.array_equal(pi["imp"], full[0])
 
 
 class _Density:

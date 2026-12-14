@@ -255,8 +255,12 @@ def embed_impurities(embeding_1e, embeding_2e, impurity_results, spin_average=Fa
     Vhf_dc_embed   = embeding_1e.embed([ Res['Sigma_infty_dc'] for Res in impurity_results ])
 
     if np.ndim(impurity_results[0]['Pi_iw_data'][0]) == 5:
-        marker = [np.diag(np.arange(1.0, size + 1)) for _, size in impurity_results[0]['gf_struct']]
-        if embeding_1e.n_impurities != 1 or any(not np.allclose(m, marker[0]) for m in embeding_1e.embed([marker])):
+        gf_struct = impurity_results[0]['gf_struct']
+        n_spin = len({bl.split('_', 1)[0] for bl, _ in gf_struct})
+        order = np.diag(np.arange(1.0, sum(size for _, size in gf_struct) // n_spin + 1))
+        marker = coqui_dmft.arr_to_blk_arr(np.array([order] * n_spin), gf_struct)
+        if embeding_1e.n_impurities != 1 or any(np.shape(m) != order.shape or not np.allclose(m, order)
+                                                for m in embeding_1e.embed([marker])):
             raise NotImplementedError("embed_impurities: a full product-basis Pi needs one impurity spanning the "
                                       "correlated space in its own orbital order")
         Pi_imp_embed = np.asarray(impurity_results[0]['Pi_iw_data'][0])
