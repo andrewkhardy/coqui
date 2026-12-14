@@ -12,9 +12,10 @@ from triqs.gfs import Gf, BlockGf, MeshDLRImFreq, make_gf_dlr
 from triqs.operators import n
 from triqs.solver_utils import SolverResults, polarization as charge_polarization
 
-from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
+from coqui.dmft.impurity import hybridization, D0_iw, self_energy, polarization, match_density
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater, blk_arr_to_arr
-from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
+from coqui.dmft.weiss import (compute_weiss_boson_w, compute_weiss_boson_causal, density_density_to_product_basis,
+                              embed_impurities)
 from coqui.dmft.bath_fit import causality_violation, causal_guard, CAUSAL_TOL, CAUSAL_MAX
 from coqui.dmft.triqs_utils import eval_on_points
 
@@ -52,8 +53,7 @@ def test_hybridization_levels_are_g0_first_moment():
 
 
 def test_bosonic_weiss_formula():
-    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V; bosonic_weiss with Pi = 0 returns W_loc - V itself,
-    a non-causal one too (not projected)."""
+    """compute_weiss_boson_w is W [1 + Pi W]^-1 - V."""
     rng = np.random.default_rng(3)
     nb = 2
     V = rng.random((nb,) * 4)
@@ -65,26 +65,42 @@ def test_bosonic_weiss_formula():
     for k in range(4):
         ref = Wf[k] @ np.linalg.inv(np.eye(nb * nb) + Pf[k] @ Wf[k])
         assert np.allclose(U[k].reshape(nb * nb, nb * nb) + V.reshape(nb * nb, nb * nb), ref)
-    Wloc = Gf(mesh=MESH_B, target_shape=(1, 1, 1, 1))
-    Wloc.data[:, 0, 0, 0, 0] = screening([[0.5]], 1.0)[:, 0, 0]
-    Pi = Gf(mesh=MESH_B, target_shape=(1, 1))
-    out = bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)
-    assert np.allclose(out.data, Wloc.data)
-    Wloc.data[:] += 0.05
-    assert causality_violation(Wloc) > CAUSAL_MAX
-    assert np.allclose(bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi).data, Wloc.data)
 
 
-def test_bosonic_weiss_full_pi():
-    """A product-basis Pi equal to a density-density one put in the product basis gives the same U."""
-    V = density_density_to_product_basis(np.array([[2.0, 1.0], [1.0, 2.0]]))
-    Wloc = Gf(mesh=MESH_B, target_shape=(2,) * 4)
-    Wloc.data[:] = density_density_to_product_basis(screening([[0.5, 0.2], [0.2, 0.4]], 1.0))
-    Pi_dd = Gf(mesh=MESH_B, target_shape=(2, 2))
-    Pi_dd.data[:] = screening([[0.03, 0.01], [0.01, 0.02]], 1.0)
-    Pi_pb = Gf(mesh=MESH_B, target_shape=(2,) * 4)
-    Pi_pb.data[:] = density_density_to_product_basis(Pi_dd.data)
-    assert np.allclose(bosonic_weiss(Wloc, V, Pi_dd).data, bosonic_weiss(Wloc, V, Pi_pb).data)
+def test_bosonic_weiss_causal():
+    """The cavity Weiss field of W(q) = [Ur(q)^-1 - Pi(q)]^-1 on real orbitals (pairs ab ~ ba): the local
+    formula for a q-independent Pi, positive for a q-dependent one where the local formula is not."""
+    rng = np.random.default_rng(0)
+    n, nq, nw = 3, 7, 4
+    S = np.zeros((n * n, n * n))
+    for a in range(n):
+        for b in range(n):
+            S[a * n + b, [a * n + b, b * n + a]] += 0.5
+    Ur = np.array([[S @ (X := rng.normal(size=(n * n, n * n))) @ X.T @ S for _ in range(nq)] for _ in range(nw)])
+    V = Ur.mean((0, 1))
+    e, R = np.linalg.eigh(V)
+    R = R[:, e > 1e-12 * e.max()]
+    r = R.shape[1]
+
+    def lattice(Pi):
+        return np.array([[R @ np.linalg.inv(np.linalg.inv(R.T @ Ur[w, q] @ R) - Pi[q]) @ R.T for q in range(nq)]
+                         for w in range(nw)])
+
+    def local(W, Pi):
+        Wl, P = W.mean(1).reshape(nw, n, n, n, n), (R @ Pi.mean(0) @ R.T).reshape(1, n, n, n, n)
+        return compute_weiss_boson_w(np.zeros((n,) * 4), Wl, np.repeat(P, nw, 0)).reshape(nw, n * n, n * n)
+
+    def causal(W):
+        return compute_weiss_boson_causal(V.reshape((n,) * 4), W.reshape(nw, nq, n, n, n, n),
+                                          Ur.reshape(nw, nq, n, n, n, n)).reshape(nw, n * n, n * n)
+
+    Pi = np.repeat((-0.3 * np.eye(r) - 0.05)[None], nq, 0)
+    W = lattice(Pi)
+    assert np.allclose(causal(W), local(W, Pi), atol=1e-12 * np.abs(W).max())
+    Pi = np.array([-(0.1 + 3 * rng.random()) * np.eye(r) - rng.random() for _ in range(nq)])
+    W = lattice(Pi)
+    assert min(np.linalg.eigvalsh(R.T @ u @ R).min() for u in causal(W)) > 0
+    assert min(np.linalg.eigvalsh(R.T @ u @ R).min() for u in local(W, Pi)) < 0
 
 
 class _Embedding:

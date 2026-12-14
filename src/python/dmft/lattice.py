@@ -47,12 +47,13 @@ import coqui
 from coqui import app_log
 from coqui.utils.imag_axes_ft import IAFT
 from coqui.dmft.weiss import (get_proj_info, chemistry_to_product_basis, product_basis_to_density_density,
-                              density_density_to_product_basis, compute_weiss_boson_w, eval_pi_rpa,
+                              density_density_to_product_basis, compute_weiss_boson_w,
+                              compute_weiss_boson_causal, eval_pi_rpa,
                               eval_hf_dc, eval_gw_dc_t, solve_gw_dc, embed_impurities,
                               hubbard_kanamori_coulomb, make_hermitian)
 from coqui.dmft.triqs_utils import (dlr_meshes, gf_dlr_from_ir, gf_dlr_to_ir, gf_dlr_to_ir_phsym,
                                     blk_arr_to_arr, arr_to_blk_arr)
-from coqui.dmft.bath_fit import causal_guard
+from coqui.dmft.bath_fit import causal_guard, causality_violation, CAUSAL_TOL
 from coqui.dmft.impurity import max_tau_norm
 from coqui.dmft.io import print_title_box, save_impurities, update_impurity_results_from_chkpt
 
@@ -143,7 +144,7 @@ class Lattice:
                                hf_div_treatment=bare_div,
                                iter_alg={"alg": "damping", "mixing": mixing if gw_mixing is None else gw_mixing})
         self._wloc_params = dict(stage, screen_type=screen_type, div_treatment=div_treatment,
-                                 bare_div_treatment=bare_div, output_in_tau=True)
+                                 bare_div_treatment=bare_div, output_in_tau=True, q_dependent_output=True)
         self._gloc_params = dict(stage)
         self._embed_params = dict(stage, corr_only=corr_only, iter_alg={"enable": False})
         self.iteration = 0
@@ -174,7 +175,7 @@ class Lattice:
             \Sigma^\infty_{imp} = \Sigma_H[\rho_{loc}; V + \mathcal{U}_0(0)] + \Sigma_X[\rho_{loc}; V], \quad
             \Pi_{imp} = \Pi_{RPA}[G_{loc}],
 
-        with :math:`\mathcal{U}_0 = W_{loc}[1 + \Pi_{RPA} W_{loc}]^{-1}`.
+        with :math:`\mathcal{U}_0` the bosonic Weiss field of the GW lattice (``bosonic_weiss``).
 
         Returns
         -------
@@ -191,12 +192,11 @@ class Lattice:
 
         app_log(1, "Starting from the local GW: Sigma_imp = Sigma_DC[G_loc], Pi_imp = Pi_RPA[G_loc].\n")
         iaft = self.iaft
+        self.bosonic_weiss()
         for r, l in zip(self._results, self._locals()):
             G, W_t, V = l['G'], l['W_t'], l['V']
             pi_w = iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=self.density_only), 'b')
-            pi_pb = density_density_to_product_basis(pi_w[:1]) if self.density_only else pi_w[:1]
-            u0 = compute_weiss_boson_w(V, iaft.tau_to_w_phsym(W_t, 'b')[:1], pi_pb)[0]
-            r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(l['rho'], V, u0 + V), r['gf_struct'])
+            r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(l['rho'], V, l['U_w'][0] + V), r['gf_struct'])
             r['Sigma_iw_data'] = arr_to_blk_arr(iaft.tau_to_w(eval_gw_dc_t(G, W_t), 'f'), r['gf_struct'])
             r['Pi_iw_data'] = r['Pi_iw_dc_data'] = [pi_w]
         return self._weiss_inputs()
@@ -215,6 +215,24 @@ class Lattice:
             ``bath_fit.causal_guard``), V ``(n, n, n, n)``.
         """
         return [(l['Gloc'], l['Wloc'], l['V']) for l in self._locals()]
+
+    def bosonic_weiss(self):
+        r"""
+        The retarded interaction U(i nu) = Weiss field - V of each impurity: the causal (cavity) Weiss field
+        (``weiss.compute_weiss_boson_causal``) of the q-resolved lattice W(q) and the weighted cRPA Ur(q) of
+        the same G. The polarization W holds on the impurity, Ur^-1 - W^-1, carries Pi_imp - Pi_DC; for a
+        q-independent one this is :math:`W_{loc}[1 + \Pi_{imp} W_{loc}]^{-1} - V`, and it stays causal when the
+        impurity is entangled with the rest of the lattice. Not projected: its ``causality_violation`` is logged.
+
+        Returns
+        -------
+        list of Gf
+            Per impurity, on ``mesh_b``, target ``(n, n, n, n)``, product basis (``D0_iw``).
+        """
+        for i, l in enumerate(self._locals()):
+            if 'U' not in l:
+                l['U_w'], l['U'] = self._cavity_u(i, l)
+        return [l['U'] for l in self._loc]
 
     def embed(self, Sigma, Pi, U):
         r"""
@@ -239,7 +257,7 @@ class Lattice:
             Pi_imp per impurity (``polarization``), on ``mesh_b``: target ``(n, n)`` for
             ``interaction="density"``, ``(n, n, n, n)`` for ``"full"``.
         U : list of Gf
-            The retarded interaction of each impurity's solve (``bosonic_weiss``).
+            The retarded interaction of each impurity's solve (``Lattice.bosonic_weiss``).
 
         Returns
         -------
@@ -303,10 +321,14 @@ class Lattice:
             last = f"scf/iter{ar['scf/final_iter']}"
             w_source, w_iter = ar[f"{last}/greens_func_source"], ar[f"{last}/greens_func_iteration"]
         self.mpi.barrier()
+        w_params = dict(self._wloc_params, greens_func_source=w_source, greens_func_iteration=w_iter)
+        _, Ur_t = coqui.downfold_coulomb(self.thc, dict(w_params, screen_type="crpa_weighted"),
+                                         projector_info=self.proj_info)
+        Ur_q = self._downfolded_q(w_source, w_iter)[1]
         Vloc, Wloc_t = coqui.downfold_coulomb(
-            self.thc, dict(self._wloc_params, greens_func_source=w_source, greens_func_iteration=w_iter),
-            projector_info=self.proj_info,
+            self.thc, w_params, projector_info=self.proj_info,
             local_polarizabilities=None if self._embedded is None else self._embedded[2])
+        V_q, W_q = self._downfolded_q(w_source, w_iter)
         Gloc_t = coqui.downfold_local_gf(
             self.mf, dict(self._gloc_params, greens_func_source=g_source, greens_func_iteration=g_iter),
             projector_info=self.proj_info)
@@ -320,9 +342,10 @@ class Lattice:
         G_C = self.E.extract(Gloc_t)
         V_C = [v[0] for v in self.E2.extract([Vloc])]
         W_C = [w[0] for w in self.E2.extract([Wloc_t])]
+        Ur_C = [u[0] for u in self.E2.extract([Ur_t])]
 
         self._loc = []
-        for i, (G_t, W_t, V, r) in enumerate(zip(G_C, W_C, V_C, self._results)):
+        for i, (G_t, W_t, V, Ur_t, r) in enumerate(zip(G_C, W_C, V_C, Ur_C, self._results)):
             V = chemistry_to_product_basis(V)
             W_w = iaft.tau_to_w_phsym(chemistry_to_product_basis(W_t), 'b')
             Wloc = gf_dlr_from_ir(W_w, iaft, self.mesh_b)
@@ -337,9 +360,41 @@ class Lattice:
                        f"A(w=0) ~ {A_w0 / Hartree_eV:.4f} eV^-1\n")
             Gloc = BlockGf(name_list=[bl for bl, _ in r['gf_struct']],
                            block_list=[gf_dlr_from_ir(iaft.tau_to_w(g, 'f'), iaft, self.mesh_f) for g in G_t])
-            self._loc.append({"Gloc": Gloc, "Wloc": Wloc, "V": V, "G": G,
-                              "W_t": iaft.w_to_tau_phsym(W_w, 'b'), "rho": rho, "A_w0": A_w0})
+            self._loc.append({"Gloc": Gloc, "Wloc": Wloc, "V": V, "G": G, "W_w": W_w,
+                              "W_t": iaft.w_to_tau_phsym(W_w, 'b'), "rho": rho, "A_w0": A_w0,
+                              "Ur_w": iaft.tau_to_w_phsym(chemistry_to_product_basis(Ur_t), 'b'),
+                              "V_q": V_q[i], "W_q": W_q[i], "Ur_q": Ur_q[i]})
         return self._loc
+
+    def _downfolded_q(self, source, iteration):
+        """V(q) and W(q) - V(q) of the last downfold_coulomb per impurity, (q, ...) and (w, q, ...), product
+        basis, on the root; None elsewhere."""
+        if not mpi.is_master_node():
+            return [None] * self.E.n_impurities, [None] * self.E.n_impurities
+        with HDFArchive(self.coqui_h5, 'r') as ar:
+            dm = ar[f"{source}/iter{iteration}"]['downfolded_model']
+            V_q, W_q = dm['V_qabcd'], dm['U_qwabcd']
+        return tuple([chemistry_to_product_basis(x[0].reshape(X.shape[:-4] + x[0].shape[-4:]))
+                      for x in self.E2.extract([X.reshape((-1,) + X.shape[-4:])])] for X in (V_q, W_q))
+
+    def _cavity_u(self, i, l):
+        """bosonic_weiss of impurity i, (IAFT array, DLR Gf). The q = 0 heads of W(q) and Ur(q) take the
+        finite-size corrections of the local ones, so that their q averages are W_loc and Ur_loc."""
+        U_w = None
+        if mpi.is_master_node():
+            with HDFArchive(self.coqui_h5, 'r') as ar:
+                q0 = np.argmin(np.linalg.norm(ar['system/qpoints'], axis=1))
+            W, Ur = (l['V_q'][None] + l.pop(k) for k in ('W_q', 'Ur_q'))
+            for X, loc in ((W, l['W_w']), (Ur, l['Ur_w'])):
+                X[:, q0] += X.shape[1] * (l['V'] + loc - X.mean(1))
+            U_w = compute_weiss_boson_causal(l['V'], W, Ur) - l['V']
+        U_w = mpi.bcast(U_w)
+        U = gf_dlr_from_ir(U_w, self.iaft, self.mesh_b)
+        violation = causality_violation(U)
+        if violation > CAUSAL_TOL:
+            app_log(1, f"bosonic_weiss: U of impurity {i} violates causality by {violation:.2e} (relative), "
+                       f"not projected\n")
+        return U_w, U
 
     def _latest_g(self):
         """The lattice Green's function of the GW checkpoint: the last embedded one, else the last GW one."""

@@ -33,10 +33,9 @@ from triqs.gfs import Gf, BlockGf, Block2Gf, make_gf_dlr, make_gf_dlr_imtime
 import triqs_modest as M
 
 from coqui import app_log
-from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
-                              dynamic_4idx_u_to_dd_basis)
+from coqui.dmft.weiss import dynamic_4idx_u_to_dd_basis
 from coqui.dmft.triqs_utils import _outside_density_density
-from coqui.dmft.bath_fit import causal_guard, causality_violation, CAUSAL_TOL
+from coqui.dmft.bath_fit import causal_guard
 
 # G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
 # represents G0, so its first moment, the impurity levels, is exact
@@ -90,43 +89,6 @@ def hybridization(Gloc, Sigma):
     return M.hybridization(Eimp, Gloc, Sigma_dynamic, list(Sigma_static)), Eimp
 
 
-def bosonic_weiss(Wloc, V, Pi):
-    r"""
-    The retarded part of the bosonic Weiss field.
-
-    .. math::
-        \mathcal{U}^{-1}(i\nu) = W_{loc}^{-1}(i\nu) + \Pi_{imp}(i\nu)
-        \;\Leftrightarrow\; \mathcal{U} = W_{loc} [1 + \Pi_{imp} W_{loc}]^{-1},
-        \qquad U(i\nu) = \mathcal{U}(i\nu) - V,
-
-    with W_loc = V + ``Wloc``, as (n^2, n^2) matrices in the product basis at each bosonic DLR node
-    (a density-density Pi_imp is put in the product basis first). Not projected: the local unscreening of a
-    causal W_loc can be non-causal in a metal (Sr2RuO4 t2g: 3.5e-2 in the charge channel), so U is the
-    equations' own and its ``causality_violation`` is logged.
-
-    Parameters
-    ----------
-    Wloc : Gf, target (n, n, n, n), bosonic DLR mesh
-        W_loc - V, as ``Lattice.local`` returns it.
-    V : ndarray (n, n, n, n)
-        The bare local interaction (product basis).
-    Pi : Gf, target (n, n) or (n, n, n, n), bosonic DLR mesh
-        Pi_imp, density-density or in the product basis.
-
-    Returns
-    -------
-    Gf, target (n, n, n, n), on Wloc's mesh
-        U(i nu) = Weiss field - V: the retarded interaction of the impurity (``D0_iw``).
-    """
-    U = Wloc.copy()
-    pi_pb = density_density_to_product_basis(Pi.data) if len(Pi.target_shape) == 2 else Pi.data
-    U.data[:] = compute_weiss_boson_w(V, Wloc.data, pi_pb)
-    violation = causality_violation(U)
-    if violation > CAUSAL_TOL:
-        app_log(1, f"bosonic_weiss: U violates causality by {violation:.2e} (relative), not projected\n")
-    return U
-
-
 def D0_iw(U, Gloc, screen_j=False):
     r"""
     The retarded density-density interaction of the impurity as the solvers take it,
@@ -137,7 +99,7 @@ def D0_iw(U, Gloc, screen_j=False):
     Parameters
     ----------
     U : Gf, target (n, n, n, n), bosonic DLR mesh
-        The retarded interaction from ``bosonic_weiss``.
+        The retarded interaction from ``Lattice.bosonic_weiss``.
     Gloc : BlockGf
         Its blocks index the result.
     screen_j : bool
@@ -185,7 +147,7 @@ def polarization(res, U, V):
     ----------
     res : SolverResults
     U : Gf, target (n, n, n, n), bosonic DLR mesh
-        The retarded interaction of the solve (``bosonic_weiss``).
+        The retarded interaction of the solve (``Lattice.bosonic_weiss``).
     V : ndarray (n, n, n, n)
 
     Returns

@@ -142,6 +142,28 @@ def compute_weiss_boson_w(V_abcd, W_wabcd, Pi_wabcd):
     return U_pb.reshape(W_wabcd.shape) - V_abcd
 
 
+def compute_weiss_boson_causal(V_abcd, W_wqabcd, Ur_wqabcd):
+    """
+    The causal (cavity) bosonic Weiss field (Chen, Petocchi, Werner, PRB 105, 085102, Eqs. 6-7),
+    U = <W> - <W Pi> [<Pi> + <Pi W Pi>]^-1 <Pi W> with <.> the q average, from the lattice W(q) and the
+    polarization W holds on the impurity, Pi(q) = Ur(q)^-1 - W(q)^-1 (Ur the weighted cRPA): with A = Ur^-1,
+
+        U = <W> - <W A - 1> [<A (W - Ur) A>]^-1 <A W - 1>,
+
+    = W_loc [1 + Pi W_loc]^-1 for a q-independent Pi, causal when every Ur(q) is. Product basis, on the pairs
+    V couples (real orbitals: ab ~ ba). Returns the Weiss field (V included), (nw, n, n, n, n).
+    """
+    nw, nq, n = W_wqabcd.shape[:3]
+    e, R = np.linalg.eigh(V_abcd.reshape(n * n, n * n))
+    R = R[:, e > 1e-12 * e.max()]
+    one = np.eye(R.shape[1])
+    W = R.conj().T @ W_wqabcd.reshape(nw, nq, n * n, n * n) @ R
+    A = np.linalg.inv(R.conj().T @ Ur_wqabcd.reshape(nw, nq, n * n, n * n) @ R)
+    AW = A @ W
+    U = W.mean(1) - ((W @ A).mean(1) - one) @ np.linalg.solve((AW @ A).mean(1) - A.mean(1), AW.mean(1) - one)
+    return (R @ U @ R.conj().T).reshape(nw, n, n, n, n)
+
+
 def eval_pi_rpa(G_tsab, *, density_only=False):
     nts, nspin, nbnd = G_tsab.shape[:3]
     nts_half = nts//2 if nts%2==0 else nts//2 + 1
