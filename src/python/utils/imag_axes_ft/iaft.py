@@ -834,6 +834,15 @@ class IAFT(object):
         :return: IAFT
             Initialized with the parameters stored in the checkpoint.
         """
+        iaft, stored_meshes = cls._from_chkpt_metadata(chkpt_h5, verbose)
+        # The grid above was rebuilt from the scalars only; confirm it is the grid the
+        # stored data actually lives on before handing it back.
+        _validate_grid_against_checkpoint(iaft, stored_meshes, chkpt_h5)
+        return iaft
+
+    @classmethod
+    def _from_chkpt_metadata(cls, chkpt_h5, verbose):
+        """The IAFT rebuilt from a checkpoint's scalar metadata, unchecked, and the meshes the checkpoint stores."""
         from h5 import HDFArchive
         
         if not os.path.exists(chkpt_h5):
@@ -853,11 +862,7 @@ class IAFT(object):
             basis = iaft_grp['basis'] if 'basis' in iaft_grp else (iaft_grp['source'] if 'source' in iaft_grp else "ir")
             stored_meshes = _read_chkpt_meshes(iaft_grp)
 
-        iaft = cls(beta, wmax, prec=prec, eps=eps, verbose=verbose, basis=basis)
-        # The grid above was rebuilt from the scalars only; confirm it is the grid the
-        # stored data actually lives on before handing it back.
-        _validate_grid_against_checkpoint(iaft, stored_meshes, chkpt_h5)
-        return iaft
+        return cls(beta, wmax, prec=prec, eps=eps, verbose=verbose, basis=basis), stored_meshes
 
     def save(self, h5_grp):
         """

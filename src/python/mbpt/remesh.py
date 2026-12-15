@@ -23,6 +23,7 @@ import numpy as np
 from h5 import HDFArchive
 
 from ..utils.imag_axes_ft import IAFT
+from ..utils.imag_axes_ft.iaft import _validate_grid_against_checkpoint
 
 # tau-axis datasets of a Dyson scf iteration (fermionic); the rest of it carries no imaginary axis but the
 # eps_inv_head_* diagnostics, which every GW iteration rewrites and nothing reads back
@@ -39,8 +40,11 @@ def remesh_checkpoint(src, dst, iaft):
     mu are copied, as are ``system`` and ``mean_field``. Raises if either does not round-trip back to src's
     nodes to 1e-6 (relative to its largest element): weight outside the new grid's window misses by >= 1e-5,
     while a converged run's own noise (~1e-9 for IR) only seeds the first iteration, which rebuilds Sigma.
+    Only src's fermionic grid is checked against the one rebuilt from its metadata: that is all it reads, and
+    builds differ in the bosonic one (a symmetrized bosonic DLR grid has r + 2 nodes since cppdlr a492dfc).
     Returns that worst round-trip error."""
-    old = IAFT.from_coqui_chkpt(src, verbose=False)
+    old, meshes = IAFT._from_chkpt_metadata(src, verbose=False)
+    _validate_grid_against_checkpoint(old, {k: m for k, m in meshes.items() if k.endswith('(fermion)')}, src)
     if not np.isclose(old.beta, iaft.beta, rtol=1e-14, atol=0):
         raise ValueError(f"remesh_checkpoint: beta {iaft.beta} differs from the checkpoint's {old.beta}")
     tau_old, tau_new = old.tau_mesh('f'), iaft.tau_mesh('f')

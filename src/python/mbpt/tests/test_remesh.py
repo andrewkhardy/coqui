@@ -92,3 +92,24 @@ def test_remesh_raises_outside_window():
         write_chkpt(a, old, eps)
         with pytest.raises(RuntimeError, match="outside the new grid"):
             remesh_checkpoint(a, b, new)
+
+
+@pytest.mark.parametrize("stats", ["boson", "fermion"])
+def test_remesh_checks_only_the_fermionic_grid(stats):
+    """A checkpoint written on another bosonic grid (an older cppdlr) still seeds a remesh, which reads only
+    fermionic data; one on another fermionic grid is refused."""
+    eps = np.array([[-3.0, 0.4, 2.5]])
+    old, new = IAFT(BETA, 10.0, prec="high", basis="dlr", verbose=False), IAFT(BETA, 10.0, eps=1e-15, basis="dlr", verbose=False)
+    with tempfile.TemporaryDirectory() as d:
+        a, b = os.path.join(d, "a.mbpt.h5"), os.path.join(d, "b.mbpt.h5")
+        write_chkpt(a, old, eps)
+        with h5py.File(a, 'a') as f:
+            name = f'imaginary_fourier_transform/iwn_mesh/{stats}'
+            w = f[name][...]
+            del f[name]
+            f[name] = np.append(w, w[-1] + 2)
+        if stats == "boson":
+            assert remesh_checkpoint(a, b, new) < 1e-12
+        else:
+            with pytest.raises(ValueError, match=r"iwn_mesh \(fermion\)"):
+                remesh_checkpoint(a, b, new)
