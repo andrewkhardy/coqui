@@ -35,7 +35,7 @@ import triqs_modest as M
 from coqui import app_log
 from coqui.dmft.weiss import dynamic_4idx_u_to_dd_basis
 from coqui.dmft.triqs_utils import _outside_density_density
-from coqui.dmft.bath_fit import causal_guard
+from coqui.dmft.bath_fit import causal_projection
 
 # G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
 # represents G0, so its first moment, the impurity levels, is exact
@@ -132,16 +132,20 @@ def D0_iw(U, Gloc, screen_j=False):
 
 def self_energy(res):
     """The impurity self-energy of a ``solve_generic`` result, split as (``Sigma_dynamic``, ``Sigma_HartreeFock``):
-    the dynamic part and Sigma(i w -> infty), on the fermionic DLR mesh."""
-    return res.Sigma_dynamic, [np.asarray(s, dtype=complex) for s in res.Sigma_HartreeFock]
+    the dynamic part, each block projected onto causal form (``bath_fit.causal_projection``), and
+    Sigma(i w -> infty), on the fermionic DLR mesh."""
+    Sigma = res.Sigma_dynamic.copy()
+    for bl, g in Sigma:
+        g.data[:] = causal_projection(g, f"Sigma_imp {bl}")[0].data
+    return Sigma, [np.asarray(s, dtype=complex) for s in res.Sigma_HartreeFock]
 
 
 def polarization(res, U, V):
     r"""
     The impurity polarization of a ``solve_generic`` result, ``Pi_iw``: density-density, on U's mesh,
-    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``). Guarded
-    (``bath_fit.causal_guard``): Pi must be causal and max eig(U' chi) < 1 at every node, with
-    :math:`U'_{ab} = (V + U)_{aabb}`, else it is projected.
+    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``), projected
+    onto causal form (``bath_fit.causal_projection``). Raises where max eig(U' chi) >= 1, with
+    :math:`U'_{ab} = (V + U)_{aabb}`: the Dyson equation of Pi crossed a pole, which no noise produces.
 
     Parameters
     ----------
@@ -160,14 +164,12 @@ def polarization(res, U, V):
     def u_prime(k):
         return (V + U.data[k])[a[:, None], a[:, None], a[None, :], a[None, :]].real
 
-    def u_chi_excess(P):
-        """max eig(U' chi) - 1 + tol over the nodes, chi = (Pi U' - 1)^-1 Pi recovered from Pi (> 0: the
-        Dyson equation of Pi crossed a pole)."""
-        eig = max(np.linalg.eigvals(u_prime(k) @ np.linalg.solve(P.data[k] @ u_prime(k) - np.eye(nb), P.data[k])).real.max()
-                  for k in range(len(P.data)))
-        return max(0.0, eig - 1.0 + 2e-5)
-
-    return causal_guard(res.Pi_iw, "Pi_imp", u_chi_excess)
+    P = res.Pi_iw
+    eig = max(np.linalg.eigvals(u_prime(k) @ np.linalg.solve(P.data[k] @ u_prime(k) - np.eye(nb), P.data[k])).real.max()
+              for k in range(len(P.data)))
+    if eig >= 1.0 - 2e-5:
+        raise RuntimeError(f"polarization: max eig(U' chi) = {eig:.6f} >= 1, the Dyson equation of Pi_imp crossed a pole")
+    return causal_projection(P, "Pi_imp")[0]
 
 
 def _total_density(S):
