@@ -22,6 +22,7 @@ limitations under the License.
 The GW+EDMFT loop as one call: ``run_gw_edmft`` is the loop of
 examples/python_interface/dmft/gw_edmft/gw_edmft.py, for any number of impurities.
 """
+import numpy as np
 import triqs_modest as M
 
 from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
@@ -39,7 +40,8 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
         \text{embed } \Sigma_{imp} - \Sigma_{DC},\ \Pi_{imp} - \Pi_{DC}, \quad \text{one GW iteration}.
 
     Each impurity: Delta and E_imp symmetrized over the degenerate blocks of G_loc
-    (``triqs_modest.analyze_degenerate_blocks``), density-density h_int (``make_density_density``), the impurity density
+    (``triqs_modest.analyze_degenerate_blocks``), E_imp real where its imaginary part is below the mesh's eps (a real
+    solver build takes no complex h_loc0), density-density h_int (``make_density_density``), the impurity density
     matched to G_loc's when ``solve_density`` is given (density solves at 1/20 of ``n_cycles``, each
     search starting from the last one's mu and dN/dmu), and ``solve_generic(Delta, E_imp, h_int,
     D0_iw, dlr=True, **solver_params)``, whose results (``Sigma_dynamic``, ``Sigma_HartreeFock``, ``Pi_iw``) are on
@@ -69,6 +71,7 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
             deg = M.analyze_degenerate_blocks(Gloc)
             Delta, Eimp = hybridization(Gloc, Sigma[i])
             Delta, Eimp = M.symmetrize(Delta, deg), M.symmetrize(Eimp, deg)
+            Eimp = [e.real if np.abs(e.imag).max() <= gw.mesh_f.eps * np.abs(e).max() else e for e in Eimp]
             U.append(bosonic_weiss(Wloc, V, Pi[i]))
             h = make_density_density(["up", "down"], [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")], V)
             D0 = D0_iw(U[i], Gloc)
