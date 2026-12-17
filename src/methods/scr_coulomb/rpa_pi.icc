@@ -397,6 +397,8 @@ namespace solvers {
       nda::array<ComplexType, 3> G_t(nts, nOrbs_W, nOrbs_W);
       auto wn = _ft->wn_mesh_f();
       long iw0 = std::distance(wn.begin(), std::find(wn.begin(), wn.end(), 1));
+      utils::check(scheme != 3 or iw0 < long(wn.size()),
+                   "embed_eri_t::eval_Pi_active: crpa_weighted needs i pi/beta among the fermionic Matsubara nodes");
       auto GG_loc = sGG_tskij.local();
       sGG_tskij.win().fence();
       for (size_t skI=mpi->node_comm.rank(); skI<ns*nkpts_ibz*nImps; skI+=mpi->node_comm.size()) {
