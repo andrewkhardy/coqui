@@ -43,7 +43,7 @@ This module relies on the TRIQS ecosystem, in particular:
 """
 import numpy as np
 
-from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq
+from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq, MeshDLRImTime
 from triqs.mesh import MatsubaraFreq
 from triqs.operators import Operator, c_dag, c, util
 from coqui import app_log
@@ -165,17 +165,24 @@ def _keep_terms(op, kinds, name):
 
 def gf_dlr_from_ir(a_ir, iaft, mesh):
     """
-    An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``, by the IAFT
-    interpolation (exact within the IAFT's eps). Fermions: ``a_ir`` on the full mesh
+    An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``. A GW checkpoint
+    holds G, Sigma and W only to ~eps beta wmax, so they pass through the DLR of 10 eps beta wmax (exact
+    evaluation at its tau nodes, a square solve, exact evaluation on ``mesh``); at the IAFT's own eps that
+    error becomes cancelling coefficients that wreck the high-frequency moments (Sr2RuO4 at 1e-11: E_imp
+    off by 75 meV, Delta(0+) > 0). Fermions: ``a_ir`` on the full mesh
     ``(nw_f,) + target_shape``; bosons: on its non-negative half ``(nw_b_half,) + target_shape``
     (particle-hole symmetric, as CoQuí keeps W and Pi).
     """
-    idx = np.array([w.index for w in mesh])
+    fermion = mesh.statistic == 'Fermion'
+    tm = MeshDLRImTime(beta=mesh.beta, statistic=mesh.statistic, w_max=mesh.w_max,
+                       eps=10 * iaft.eps * iaft.lmbda, symmetrize=True)
+    tau = np.array([float(t.value) for t in tm])
+    g_t = Gf(mesh=tm, target_shape=a_ir.shape[1:])
+    g_t.data[:] = (iaft.tau_interpolate(iaft.w_to_tau(a_ir, 'f'), tau, 'f') if fermion else
+                   iaft.tau_interpolate_phsym(iaft.w_to_tau_phsym(a_ir, 'b'), tau, 'b'))
     g = Gf(mesh=mesh, target_shape=a_ir.shape[1:])
-    if mesh.statistic == 'Fermion':
-        g.data[:] = iaft.w_interpolate(a_ir, idx, stats='f', phys_notation=True)
-    else:
-        g.data[:] = iaft.w_interpolate_phsym(a_ir, idx, stats='b', phys_notation=True)
+    g.data[:] = eval_on_points(make_gf_dlr(g_t), 2 * np.array([w.index for w in mesh]) + fermion,
+                               mesh.statistic, mesh.beta)
     return g
 
 
