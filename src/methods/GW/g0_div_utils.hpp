@@ -62,15 +62,16 @@ namespace methods {
       }
 
       /**
-       * Estimate the inverse of symmetric dielectric function at q=0.  
+       * Estimate the inverse of symmetric dielectric function at q=0, averaged over the q=0 cell (cell_head).
        * @param eps_inv_wq    - [INPUT] inverse dielectric function on frequency axis, shape [niw, nqpts_ibz]
        * @param mf            - [INPUT] mean-field object
+       * @param ft            - [INPUT] imaginary-axis grids (beta, bosonic frequencies of eps_inv_wq)
        * @param div_treatment - [INPUT] divergence treatment method
        * @return - inverse dielectric function at q=0, shape [niw]
        */
       template<nda::ArrayOfRank<2> Array_axis_t>
       static auto extrapolate_eps_inv_q0(const Array_axis_t &eps_inv_wq,
-                                          mf::MF &mf,
+                                          mf::MF &mf, const imag_axes_ft::IAFT *ft,
                                           std::string div_treatment="gygi")
       -> nda::array<ComplexType, 1> {
 
@@ -206,19 +207,213 @@ namespace methods {
           utils::check(dim > 0, "extrapolate_eps_inv_q0: no valid q-point found for extrapolation in any direction");
           eps_inv_q0_w /= static_cast<double>(dim); // average over the number of dimensions extrapolated
 
-          if (div_treatment.find("metal") != std::string::npos) {
-            app_log(2, "\n Enforcing the static limit of the inverse dielectric function to 0 for metallic systems.\n");
-            // for metals, set the static limit to -1 manually, i.e. inverse dielectric function goes to 0 at q=0 and w=0
-            eps_inv_q0_w(0) = -1.0;
-          }
-
         } else {
 
           utils::check(false, "extrapolate_eps_inv_q0: unrecognized div_treatment method: {}", div_treatment);
 
         }
 
-        return eps_inv_q0_w;
+        if (div_treatment == "ignore_g0") return eps_inv_q0_w;
+        return cell_head(eps_inv_q0_w, mf, ft, two_dimension);
+      }
+
+      static auto gauss_legendre(int n) {
+        nda::array<double, 1> x(n), w(n);
+        for (int i = 0; i < n; ++i) {
+          double z = std::cos(M_PI * (i + 0.75) / (n + 0.5)), dp = 1.0, dz = 1.0;
+          for (int it = 0; it < 100 and std::abs(dz) > 1e-15; ++it) {
+            double p0 = 1.0, p1 = 0.0;
+            for (int j = 1; j <= n; ++j) { double p2 = p1; p1 = p0; p0 = ((2 * j - 1) * z * p1 - (j - 1) * p2) / j; }
+            dp = n * (z * p0 - p1) / (z * z - 1.0);
+            dz = p0 / dp;
+            z -= dz;
+          }
+          x(i) = z;
+          w(i) = 2.0 / ((1.0 - z * z) * dp * dp);
+        }
+        return std::make_pair(std::move(x), std::move(w));
+      }
+
+      /**
+       * Fermi-surface pieces of the mean-field bands, by the linear tetrahedron method on the k-mesh (triangles
+       * when the mesh is planar): each simplex and band crossing mu gives weight w = g_s D(mu)/n_simplex, with
+       * D its normalized density of states at mu (1/Ha), and the gradient v of its linear interpolant (a.u.).
+       * Sum_s w_s / N_k is N_F per cell. Bands that do not cross mu on the mesh contribute nothing.
+       * @return [npieces, 4]: w, vx, vy, vz
+       */
+      static auto fermi_surface(mf::MF &mf) -> nda::array<double, 2> {
+        auto all = nda::range::all;
+        long ns = mf.nspin(), nk = mf.nkpts(), nb = mf.nbnd();
+        double mu = mf.efermi(), gs = (ns == 1 and mf.npol() == 1) ? 2.0 : 1.0;
+        auto N = mf.kp_grid();
+        std::vector<int> ax;
+        for (int a = 0; a < 3; ++a) if (N(a) > 1) ax.push_back(a);
+        int d = ax.size();
+        utils::check(d == 2 or d == 3, "fermi_surface: needs a 2D or 3D k-mesh, got {}x{}x{}", N(0), N(1), N(2));
+
+        nda::array<long, 3> grid(N(0), N(1), N(2));
+        grid() = -1;
+        for (long k = 0; k < nk; ++k) {
+          long i[3];
+          for (int a = 0; a < 3; ++a) {
+            double y = (mf.kpts_crystal(k, a) - mf.kpts_crystal(0, a)) * N(a);
+            utils::check(std::abs(y - std::round(y)) < 1e-6, "fermi_surface: k-point {} is off the k-mesh", k);
+            i[a] = ((std::lround(y) % N(a)) + N(a)) % N(a);
+          }
+          grid(i[0], i[1], i[2]) = k;
+        }
+        utils::check(nda::min_element(grid) >= 0, "fermi_surface: the k-points do not fill the k-mesh");
+
+        // simplices of a mesh cell: corners 0, e_a, e_a+e_b (, e_a+e_b+e_c) for each ordering of the mesh axes;
+        // the gradient of the interpolant is sum_l (G^-1 de)_l E_l, E_l the edges from corner 0, G their Gram matrix
+        nda::array<double, 2> dk(3, 3);
+        for (int a = 0; a < 3; ++a) dk(a, all) = mf.recv()(a, all) / double(N(a));
+        std::vector<std::vector<std::array<long, 3>>> corners;
+        std::vector<nda::matrix<double>> grad;   // [d, 3]: row l = (G^-1 E)_l
+        std::vector<int> perm = ax;
+        do {
+          std::vector<std::array<long, 3>> c(1, {0, 0, 0});
+          nda::matrix<double> E(d, 3), G(d, d);
+          for (int l = 0; l < d; ++l) {
+            auto cl = c.back();
+            cl[perm[l]] += 1;
+            c.push_back(cl);
+            for (int b = 0; b < 3; ++b) E(l, b) = cl[0] * dk(0, b) + cl[1] * dk(1, b) + cl[2] * dk(2, b);
+          }
+          for (int l = 0; l < d; ++l) for (int m = 0; m < d; ++m)
+            G(l, m) = E(l, 0) * E(m, 0) + E(l, 1) * E(m, 1) + E(l, 2) * E(m, 2);
+          corners.push_back(c);
+          grad.push_back(nda::make_regular(nda::inverse(G) * E));
+        } while (std::next_permutation(perm.begin(), perm.end()));
+        double nsimp = corners.size();
+
+        auto dos = [&](std::vector<double> e) {   // normalized DOS at mu of a linear simplex with corner energies e
+          std::sort(e.begin(), e.end());
+          if (mu < e[0] or mu >= e[d]) return 0.0;
+          if (d == 2) return (mu < e[1]) ? 2.0 * (mu - e[0]) / ((e[1] - e[0]) * (e[2] - e[0]))
+                                         : 2.0 * (e[2] - mu) / ((e[2] - e[0]) * (e[2] - e[1]));
+          if (mu < e[1]) return 3.0 * (mu - e[0]) * (mu - e[0]) / ((e[1] - e[0]) * (e[2] - e[0]) * (e[3] - e[0]));
+          if (mu < e[2]) return (3.0 * (e[1] - e[0]) + 6.0 * (mu - e[1])
+                                 - 3.0 * (e[2] - e[0] + e[3] - e[1]) * (mu - e[1]) * (mu - e[1]) / ((e[2] - e[1]) * (e[3] - e[1])))
+                                / ((e[2] - e[0]) * (e[3] - e[0]));
+          return 3.0 * (e[3] - mu) * (e[3] - mu) / ((e[3] - e[0]) * (e[3] - e[1]) * (e[3] - e[2]));
+        };
+
+        std::vector<std::array<double, 4>> pieces;
+        std::vector<double> e(d + 1);
+        for (long s = 0; s < ns; ++s)
+          for (long i0 = 0; i0 < N(0); ++i0) for (long i1 = 0; i1 < N(1); ++i1) for (long i2 = 0; i2 < N(2); ++i2)
+            for (size_t t = 0; t < corners.size(); ++t)
+              for (long n = 0; n < nb; ++n) {
+                for (int j = 0; j <= d; ++j) {
+                  auto const &c = corners[t][j];
+                  e[j] = mf.eigval(s, grid((i0 + c[0]) % N(0), (i1 + c[1]) % N(1), (i2 + c[2]) % N(2)), n);
+                }
+                double D = dos(e);
+                if (D <= 0.0) continue;
+                std::array<double, 4> w{gs * D / nsimp, 0.0, 0.0, 0.0};
+                for (int l = 0; l < d; ++l)
+                  for (int a = 0; a < 3; ++a) w[a + 1] += (e[l + 1] - e[0]) * grad[t](l, a);
+                pieces.push_back(w);
+              }
+        nda::array<double, 2> out(pieces.size(), 4);
+        for (size_t i = 0; i < pieces.size(); ++i) for (int a = 0; a < 4; ++a) out(i, a) = pieces[i][a];
+        return out;
+      }
+
+      /**
+       * Head eps^-1 - 1 of the q=0 cell: the average over the cell, weighted by V(q), of
+       *   eps(q,iv) = 1/(1+h(iv)) + chi(q,iv) - chi(q_a,iv),
+       *   chi(q,iv) = 4pi/(Omega N_k) sum_s w_s (q^.v_s)^2 / (v^2 + (q.v_s)^2)   [4pi N_F/(Omega q^2) at v = 0],
+       * the intraband screening of the Fermi-surface states (fermi_surface), which the q-mesh cannot resolve
+       * inside the cell. h is the head extrapolated from the mesh, so it holds that screening as the mesh sees it,
+       * at the neighbouring mesh point q_a = 2 q_face along each ray; the model adds its change from q_a to q.
+       * Limits: eps^-1 -> 0 at q -> 0, v = 0 (metal); eps -> 1/(1+h) + w_p^2(q^)/v^2 - chi(q_a) at v > 0 (Drude);
+       * h unchanged without Fermi-surface states (insulator). In 2D the cell is in-plane, V = 2pi/q, and the slab's
+       * dielectric function is eps_2D = 1 + (q L/2)(eps - 1), L the period along the normal.
+       */
+      static auto cell_head(nda::array<ComplexType, 1> const &h, mf::MF &mf, const imag_axes_ft::IAFT *ft,
+                            bool two_dim) -> nda::array<ComplexType, 1> {
+        auto all = nda::range::all;
+        auto fs = fermi_surface(mf);
+        long nst = fs.extent(0), nw = h.size();
+        if (nst == 0 and not two_dim) return h;
+
+        auto &comm = mf.mpi()->comm;
+        double c3 = 4.0 * M_PI / (mf.volume() * mf.nkpts());
+        nda::array<double, 1> nu(nw), x(nw);
+        for (long n = 0; n < nw; ++n) {
+          nu(n) = ft->omega(ft->wn_mesh_b()(ft->nw_b() / 2 + n)).imag();
+          x(n) = 1.0 + h(n).real();
+          utils::check(x(n) >= 0.0, "cell_head: extrapolated eps^-1(q->0) = {} < 0 at bosonic frequency {}", x(n), n);
+        }
+        double wsum = nda::sum(fs(all, 0));
+        nda::array<double, 2> wp2(3, 3);
+        for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b)
+          wp2(a, b) = c3 * nda::sum(fs(all, 0) * fs(all, a + 1) * fs(all, b + 1));
+        app_log(2, "\n  q=0 cell head: N_F = {:.4f} states/Ha/cell, k_TF = {:.4f} bohr^-1, "
+                   "w_p^2 (xx, yy, zz) = ({:.3e}, {:.3e}, {:.3e}) Ha^2 from {} Fermi-surface states",
+                wsum / mf.nkpts(), std::sqrt(c3 * wsum), wp2(0, 0), wp2(1, 1), wp2(2, 2), nst);
+
+        // Rays q = t p from q = 0 to the faces of the cell (b_i/N_i); by inversion symmetry one face of each pair.
+        // V(q) d^dq along a ray is dt dA / |p|^(d-1) up to a factor common to all rays.
+        int dim = two_dim ? 2 : 3;
+        nda::array<double, 2> dk(3, 3);
+        for (int i = 0; i < 3; ++i) dk(i, all) = mf.recv()(i, all) / double(mf.kp_grid()(i));
+        double L = 0.0;
+        if (two_dim) {
+          auto a = mf.lattv();
+          double cx = a(0, 1) * a(1, 2) - a(0, 2) * a(1, 1), cy = a(0, 2) * a(1, 0) - a(0, 0) * a(1, 2),
+                 cz = a(0, 0) * a(1, 1) - a(0, 1) * a(1, 0);
+          L = mf.volume() / std::sqrt(cx * cx + cy * cy + cz * cz);
+        }
+        auto [xu, wu] = gauss_legendre(16);
+        auto [xt, wt] = gauss_legendre(48);
+        long nu_pts = (dim == 3) ? 16 * 16 : 16;
+
+        nda::array<double, 1> num(nw), b(nst);
+        num() = 0.0;
+        double den = 0.0;
+        for (long id = 0; id < dim * nu_pts; ++id) {
+          int f = id / nu_pts, f1 = (f + 1) % dim, f2 = (f + 2) % dim;
+          long iu = (id % nu_pts) % 16, iv = (id % nu_pts) / 16;
+          nda::array<double, 1> p = 0.5 * dk(f, all) + 0.5 * xu(iu) * dk(f1, all);
+          double wray = wu(iu);
+          if (dim == 3) { p += 0.5 * xu(iv) * dk(f2, all); wray *= wu(iv); }
+          double pp = nda::sum(p * p);
+          wray /= (dim == 3) ? pp : std::sqrt(pp);
+          den += wray;
+          if (id % comm.size() != comm.rank()) continue;
+
+          for (long s = 0; s < nst; ++s) {
+            double pv = p(0) * fs(s, 1) + p(1) * fs(s, 2) + p(2) * fs(s, 3);
+            b(s) = pv * pv;
+          }
+          auto chi = [&](double t, long n) {
+            if (nu(n) == 0.0) return c3 * wsum / (t * t * pp);
+            double r = 0.0;
+            for (long s = 0; s < nst; ++s) r += fs(s, 0) * b(s) / (nu(n) * nu(n) + t * t * b(s));
+            return c3 * r / pp;
+          };
+          for (long n = 0; n < nw; ++n) {
+            double chi_a = chi(2.0, n), acc = 0.0;
+            for (long it = 0; it < xt.size(); ++it) {
+              double st = 0.5 * (xt(it) + 1.0), t = st * st;  // t = s^2 resolves the intraband scale near q = 0
+              double d = chi(t, n) - chi_a;
+              double einv = two_dim ? x(n) / (x(n) + 0.5 * t * std::sqrt(pp) * L * (1.0 + x(n) * d - x(n)))
+                                    : x(n) / (1.0 + x(n) * d);
+              acc += st * wt(it) * (einv - 1.0);
+            }
+            num(n) += wray * acc;
+          }
+        }
+        comm.all_reduce_in_place_n(num.data(), num.size(), std::plus<>{});
+
+        nda::array<ComplexType, 1> hc(nw);
+        for (long n = 0; n < nw; ++n) hc(n) = num(n) / den;
+        for (long n = 0; n < std::min(nw, 6l); ++n)
+          app_log(2, "    head at bosonic frequency {}: extrapolated {:.4f}, cell {:.4f}", n, h(n).real(), hc(n).real());
+        return hc;
       }
 
       /**
@@ -254,7 +449,7 @@ namespace methods {
 
         // Perform q=0 extrapolation on frequency domain data
         nda::array<ComplexType, 1> eps_inv_q0_w = 
-          extrapolate_eps_inv_q0(eps_inv_w, mf, div_treatment);
+          extrapolate_eps_inv_q0(eps_inv_w, mf, ft, div_treatment);
 
         // Convert result back to time domain
         nda::array<ComplexType, 1> eps_inv_q0_t(nts);
@@ -277,7 +472,7 @@ namespace methods {
        */
       template<nda::MemoryArrayOfRank<4> Array_w_t, THC_ERI thc_t, typename communicator_t>
       static auto eps_inv_head_w(memory::darray_t<Array_w_t, communicator_t> &dW_wqPQ, thc_t &thc,
-                                 mf::MF &mf, std::string div_treatment="gygi")
+                                 mf::MF &mf, const imag_axes_ft::IAFT *ft, std::string div_treatment="gygi")
       -> std::tuple<nda::array<ComplexType, 2>, nda::array<ComplexType, 1> > {
 
         // Compute the head (i.e. G=G'=0 component) of the inverse dielectric function at finite q
@@ -291,7 +486,7 @@ namespace methods {
 
         // Perform q=0 extrapolation on frequency domain data
         nda::array<ComplexType, 1> eps_inv_q0_w = 
-          extrapolate_eps_inv_q0(eps_inv_w, mf, div_treatment);
+          extrapolate_eps_inv_q0(eps_inv_w, mf, ft, div_treatment);
 
         return std::make_tuple(std::move(eps_inv_w), std::move(eps_inv_q0_w));
       }

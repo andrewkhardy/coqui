@@ -92,11 +92,17 @@ def run_hf(params, h_int, h_int_exchange=None):
           - ``"ignore_g0"`` — identical to ``"gygi_smallest_q"``; used
             automatically when only one q-point is available.
 
-          Suffix modifiers (combinable, e.g. ``"gygi_2d"`` or ``"gygi_metal"``):
+          Every treatment but ``"ignore_g0"`` then averages the head over the
+          q=0 cell, adding the intraband screening of the mean-field Fermi
+          surface (linear tetrahedra on the k-mesh) that the mesh cannot
+          resolve there: ε⁻¹ → 0 at q→0, ω=0 and the Drude ω_p²/ω² at ω>0 for
+          metals, the extrapolated head unchanged for insulators.
 
-          - ``"_2d"`` — restricts the extrapolation to the xy-plane; use for 2D
-            materials.
-          - ``"_metal"`` — enforces ε⁻¹(q=0, ω=0) → 0; use for metallic systems.
+          Suffix modifiers (combinable, e.g. ``"gygi_2d"``):
+
+          - ``"_2d"`` — restricts the extrapolation to the xy-plane and
+            averages over the in-plane cell with the 2D Coulomb 2π/q and the
+            slab dielectric function; use for 2D materials.
 
         - ``hf_div_treatment`` *(str, optional, default ``"gygi"``)* — divergence
           treatment for the HF Coulomb kernel specifically. Accepts the same values
