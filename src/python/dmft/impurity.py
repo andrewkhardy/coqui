@@ -80,27 +80,27 @@ def hybridization(Gloc, Sigma):
     Sigma_dynamic, Sigma_static = Sigma
     Gloc, Eimp = Gloc.copy(), []
     for (bl, g), s in zip(Gloc, Sigma_static):
-        m0 = _zeroth_moment(make_gf_dlr(g), f"G_loc[{bl}]")
+        m0 = _zeroth_moment(make_gf_dlr(g), f"G_loc[{bl}]", "the GW checkpoint holds G's norm to ~eps beta wmax: "
+                                                                 "lower its eps (step 5)")
         e, v = np.linalg.eigh(0.5 * (m0 + m0.conj().T))
         r = (v * e ** -0.5) @ v.conj().T
         g.data[:] = r @ g.data @ r
         g0 = g.copy()
         g0.data[:] = np.linalg.inv(np.linalg.inv(g.data) + Sigma_dynamic[bl].data + s)
         coef = make_gf_dlr(g0)
-        _zeroth_moment(coef, f"G0[{bl}]")
+        _zeroth_moment(coef, f"G0[{bl}]", "the DLR mesh does not represent G0: raise dlr_wmax or lower dlr_eps")
         w_l = np.array([w.value for w in coef.mesh]) / g.mesh.beta
         m1 = np.einsum("l,lab->ab", w_l, coef.data)
         Eimp.append(0.5 * (m1 + m1.conj().T))
     return M.hybridization(Eimp, Gloc, Sigma_dynamic, list(Sigma_static)), Eimp
 
 
-def _zeroth_moment(coef, name):
+def _zeroth_moment(coef, name, fix):
     """The DLR zeroth moment of ``coef``, a fermion G's DLR coefficients, checked to be the identity to M0_TOL."""
     m0 = coef.data.sum(axis=0)
     if np.abs(m0 - np.eye(len(m0))).max() > M0_TOL:
         raise RuntimeError(f"hybridization: {name}'s DLR zeroth moment is {np.abs(m0 - np.eye(len(m0))).max():.1e} "
-                           f"from the identity (> {M0_TOL:.0e}): the DLR mesh does not represent it; "
-                           f"raise dlr_wmax or lower dlr_eps")
+                           f"from the identity (> {M0_TOL:.0e}): {fix}")
     return m0
 
 
