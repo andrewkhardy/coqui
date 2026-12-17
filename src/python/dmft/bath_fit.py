@@ -40,9 +40,9 @@ away from the exact value. So a QMC estimate is projected whatever its violation
 deterministic quantity stops a run when its violation is beyond noise (``causal_guard``).
 """
 import numpy as np
-import triqs.utility.mpi as mpi
 from triqs.gfs import make_gf_dlr, make_gf_dlr_imtime
 from coqui import app_log
+from coqui.dmft.io import on_master
 
 # a projection leaves at most CAUSAL_TOL (relative to max |A|); above CAUSAL_MAX a deterministic input is wrong
 CAUSAL_TOL = 1e-5
@@ -201,7 +201,7 @@ def causal_projection(A, name):
     before = causality_violation(A)
     if before <= A.mesh.eps:
         return A, before
-    fit = mpi.bcast(causal_fit(A, before) if mpi.is_master_node() else None)
+    fit = on_master(causal_fit, A, before)
     after = causality_violation(fit)
     app_log(1, f"Causal projection: {name} violation {before:.2e} -> {after:.2e}, "
                f"max |change| {float(np.abs(fit.data - A.data).max()):.2e}\n")
