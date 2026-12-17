@@ -73,7 +73,6 @@ def test_bosonic_weiss_formula():
     assert np.allclose(out.data, Wloc.data)
     Wloc.data[:] += 0.05
     assert causality_violation(Wloc) > CAUSAL_MAX
-    pytest.importorskip("adapol")
     assert causality_violation(bosonic_weiss(Wloc, np.full((1, 1, 1, 1), 2.0), Pi)) <= CAUSAL_TOL
 
 
@@ -262,7 +261,7 @@ def test_polarization_dyson():
 
 
 def test_causality_guard():
-    """A causal screening passes the guard unchanged (no adapol needed); a small positive bump violates it, and
+    """A causal screening passes the guard unchanged; a small positive bump violates it, and
     its projection is causal; a large one raises."""
     A = Gf(mesh=MESH_B, target_shape=(2, 2))
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7) + screening([[0.2, 0.0], [0.0, 0.4]], 2.0)
@@ -275,27 +274,29 @@ def test_causality_guard():
     B = A.copy()
     B.data[:, 0, 0] += 0.02
     assert CAUSAL_TOL < causality_violation(B) < CAUSAL_MAX
-    pytest.importorskip("adapol")
     assert causality_violation(causal_guard(B, "bumped")) <= CAUSAL_TOL
 
 
 def test_causal_projection():
     """A QMC estimate is projected whatever its violation: the large bump causal_guard refuses, and a fermionic
     self-energy with a negative pole weight; a causal one is returned unchanged."""
-    pytest.importorskip("adapol")
     A = Gf(mesh=MESH_B, target_shape=(2, 2))
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7)
+    exact = A.copy()
     A.data[:, 0, 0] += 0.05
     P, v = causal_projection(A, "bumped")
     assert v > CAUSAL_MAX and causality_violation(P) <= CAUSAL_TOL
+    assert np.linalg.norm(P.data - A.data) <= np.linalg.norm(exact.data - A.data)      # the nearest causal one
     z = np.array([complex(w) for w in MESH_F])
     S = Gf(mesh=MESH_F, target_shape=(2, 2))
     S.data[:] = (np.array([[0.5, 0.1], [0.1, 0.3]])[None] / (z - 0.4)[:, None, None]
                  + np.array([[0.2, 0.0], [0.0, 0.1]])[None] / (z + 1.1)[:, None, None])
     assert causality_violation(S) < 1e-8 and causal_projection(S, "causal")[0] is S
+    exact = S.copy()
     S.data[:, 1, 1] -= 0.05 / (z - 0.2)
     P, v = causal_projection(S, "negative weight")
     assert v > CAUSAL_TOL and causality_violation(P) <= CAUSAL_TOL
+    assert np.linalg.norm(P.data - S.data) <= np.linalg.norm(exact.data - S.data)
 
 
 def test_causality_significance():

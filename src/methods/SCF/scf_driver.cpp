@@ -216,6 +216,8 @@ auto scf_loop(MBState &mb_state, dyson_type &dyson, eri_t &mb_eri, const imag_ax
                     sSigma_tskij, mu, mb_state.coqui_prefix,
                     input_grp, input_iter);
     Timer.stop("WRITE");
+    input_grp = "scf";        // the next iteration's G is this one's (a restart's input only feeds the first)
+    input_iter = output_iter;
     output_iter++;
   } while (output_iter<output_iter_init+niter and not converged());
   Timer.stop("SCF_TOTAL");
