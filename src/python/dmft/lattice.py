@@ -163,7 +163,7 @@ class Lattice:
 
     # ------------------------------------------------------------------ the loop
 
-    def start(self):
+    def start(self, seed=None):
         r"""
         The impurity self-energy and polarization the loop starts from, one ``(Sigma, Pi)`` per
         impurity, on the DLR meshes: those of the last iteration of ``chkpt_h5`` (a restart), else the
@@ -175,6 +175,10 @@ class Lattice:
             \Pi_{imp} = \Pi_{RPA}[G_{loc}],
 
         with :math:`\mathcal{U}_0 = W_{loc}[1 + \Pi_{RPA} W_{loc}]^{-1}` (``impurity.bosonic_weiss``, the solver's U).
+
+        ``seed``, the ``chkpt_h5`` of another run on the same meshes (a neighbouring filling, say), starts
+        the loop instead from its last impurity terms less their double counting, added to these local GW
+        ones and embedded in the lattice; the damping of the first cycle mixes towards them.
 
         Returns
         -------
@@ -199,6 +203,8 @@ class Lattice:
             r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(l['rho'], V, u0 + V), r['gf_struct'])
             r['Sigma_iw_data'] = arr_to_blk_arr(iaft.tau_to_w(eval_gw_dc_t(G, W_t), 'f'), r['gf_struct'])
             r['Pi_iw_data'] = r['Pi_iw_dc_data'] = [pi_w]
+        if seed is not None:
+            self._seed(seed)
         return self._weiss_inputs()
 
     def local(self):
@@ -266,10 +272,7 @@ class Lattice:
         self._weiss = weiss
         self._damp()
         self._save(problems)
-        self._embed_local()
-        coqui.dmft_embed(self.mf, self._embed_params, projector_info=self.proj_info,
-                         local_hf_potentials=self._embedded[1], local_sigma_dynamic=self._embedded[0])
-        self.mpi.barrier()
+        self._embed_lattice()
         self.iteration += 1
         self._loc = None
         return self._weiss_inputs()
@@ -381,6 +384,10 @@ class Lattice:
                 for pair in _DAMPED_PAIRS:
                     for key in pair:
                         _mix(r[key], p[key], self.mixing)
+        self._keep()
+
+    def _keep(self):
+        """The damping's previous iteration: a copy of the results."""
         self._prev = [{k: ([a.copy() for a in v] if isinstance(v, list) else np.copy(v)) for k, v in r.items()
                        if k != 'gf_struct'} for r in self._results]
 
@@ -394,6 +401,39 @@ class Lattice:
                     ar["dmft"][f"iter{self.iteration}"][f"impurity_{i}"]["problem"] = problem
                 ar["dmft"]["final_iter"] = self.iteration
         mpi.barrier()
+
+    def _seed(self, seed):
+        """Add the last impurity terms of ``seed`` less their double counting to the local GW start, keep the
+        sum as the damping's previous iteration, and embed it in the lattice."""
+        src = [{} for _ in self._results]
+        it = update_impurity_results_from_chkpt(src, seed)
+        mesh = None
+        if mpi.is_master_node():
+            with HDFArchive(seed, 'r') as ar:
+                m = ar[f'dmft/iter{it}/impurity_0/problem/G0'].mesh
+                mesh = (m.beta, m.w_max, m.eps)
+        mesh = mpi.bcast(mesh)
+        if not np.allclose(mesh, (self.mesh_f.beta, self.mesh_f.w_max, self.mesh_f.eps), rtol=1e-12, atol=0):
+            raise ValueError(f"Lattice.start: seed {seed} is on the DLR mesh (beta, wmax, eps) {mesh}, this run on "
+                             f"{(self.mesh_f.beta, self.mesh_f.w_max, self.mesh_f.eps)}")
+        for r, s in zip(self._results, src):
+            for imp, dc in _DAMPED_PAIRS:
+                if [np.shape(a) for a in r[imp]] != [np.shape(a) for a in s[imp]]:
+                    raise ValueError(f"Lattice.start: seed {seed} {imp} has shapes {[np.shape(a) for a in s[imp]]}, "
+                                     f"this run {[np.shape(a) for a in r[imp]]}")
+                r[dc] = r[imp]       # the local GW start is this lattice's double counting
+                r[imp] = [a + x - y for a, x, y in zip(r[dc], s[imp], s[dc])]
+        self._keep()
+        self._embed_lattice()
+        app_log(1, f"Seeded from {seed}, DMFT iteration {it}: its Sigma_imp - Sigma_DC and Pi_imp - Pi_DC are "
+                   f"added to the local GW start and embedded.\n")
+
+    def _embed_lattice(self):
+        """``_embed_local``, then Sigma_imp - Sigma_DC into the lattice Green's function (``coqui.dmft_embed``)."""
+        self._embed_local()
+        coqui.dmft_embed(self.mf, self._embed_params, projector_info=self.proj_info,
+                         local_hf_potentials=self._embedded[1], local_sigma_dynamic=self._embedded[0])
+        self.mpi.barrier()
 
     def _embed_local(self):
         """The damped impurity terms and their double counting in the local space (embed_impurities)."""
