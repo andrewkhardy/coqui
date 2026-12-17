@@ -93,10 +93,12 @@ def run_hf(params, h_int, h_int_exchange=None):
             automatically when only one q-point is available.
 
           Every treatment but ``"ignore_g0"`` then averages the head over the
-          q=0 cell, adding the intraband screening of the mean-field Fermi
-          surface (linear tetrahedra on the k-mesh) that the mesh cannot
-          resolve there: ε⁻¹ → 0 at q→0, ω=0 and the Drude ω_p²/ω² at ω>0 for
-          metals, the extrapolated head unchanged for insulators.
+          q=0 cell, adding the intraband screening that the mesh cannot
+          resolve there: that of the quasiparticle Fermi surface of the
+          lattice G (eigenstates of h + Re Σ(iω₀) - μ, weight Z, linear
+          tetrahedra on the k-mesh; in cRPA without the target's share).
+          ε⁻¹ → 0 at q→0, ω=0 and the Drude ω_p²/ω² at ω>0 for metals, the
+          extrapolated head unchanged for band and Mott insulators.
 
           Suffix modifiers (combinable, e.g. ``"gygi_2d"``):
 

@@ -22,9 +22,11 @@
 #ifndef COQUI_G0_DIV_UTILS_HPP
 #define COQUI_G0_DIV_UTILS_HPP
 
+#include <algorithm>
 #include "mpi3/communicator.hpp"
 #include "nda/nda.hpp"
 #include "nda/blas.hpp"
+#include "nda/linalg/eigenelements.hpp"
 #include "nda/h5.hpp"
 #include "numerics/nda_functions.hpp"
 #include "numerics/distributed_array/nda.hpp"
@@ -62,16 +64,15 @@ namespace methods {
       }
 
       /**
-       * Estimate the inverse of symmetric dielectric function at q=0, averaged over the q=0 cell (cell_head).
+       * Estimate the inverse of symmetric dielectric function at q=0.  
        * @param eps_inv_wq    - [INPUT] inverse dielectric function on frequency axis, shape [niw, nqpts_ibz]
        * @param mf            - [INPUT] mean-field object
-       * @param ft            - [INPUT] imaginary-axis grids (beta, bosonic frequencies of eps_inv_wq)
        * @param div_treatment - [INPUT] divergence treatment method
        * @return - inverse dielectric function at q=0, shape [niw]
        */
       template<nda::ArrayOfRank<2> Array_axis_t>
       static auto extrapolate_eps_inv_q0(const Array_axis_t &eps_inv_wq,
-                                          mf::MF &mf, const imag_axes_ft::IAFT *ft,
+                                          mf::MF &mf,
                                           std::string div_treatment="gygi")
       -> nda::array<ComplexType, 1> {
 
@@ -213,8 +214,7 @@ namespace methods {
 
         }
 
-        if (div_treatment == "ignore_g0") return eps_inv_q0_w;
-        return cell_head(eps_inv_q0_w, mf, ft, two_dimension);
+        return eps_inv_q0_w;
       }
 
       static auto gauss_legendre(int n) {
@@ -235,16 +235,65 @@ namespace methods {
       }
 
       /**
-       * Fermi-surface pieces of the mean-field bands, by the linear tetrahedron method on the k-mesh (triangles
-       * when the mesh is planar): each simplex and band crossing mu gives weight w = g_s D(mu)/n_simplex, with
-       * D its normalized density of states at mu (1/Ha), and the gradient v of its linear interpolant (a.u.).
-       * Sum_s w_s / N_k is N_F per cell. Bands that do not cross mu on the mesh contribute nothing.
+       * Quasiparticle Fermi surface of the lattice G, by the linear tetrahedron method on the k-mesh (triangles when
+       * the mesh is planar). At the lowest positive fermionic frequency, G(k, i w0)^-1 = i w0 - H - i Gamma with H and
+       * Gamma Hermitian: H = h + Re Sigma - mu is the static quasiparticle Hamiltonian, and each of its eigenstates n
+       * takes its energy e_n and the weight Z_n = w0 / <n|w0 + Gamma|n> (1 for the mean field, -> 0 in a Mott
+       * insulator). Each simplex and band crossing e = 0 gives w = g_s Z r D(0)/n_simplex, with D its normalized
+       * density of states (1/Ha) and Z, r averaged over its corners, and velocity v = Z grad e: the coherent part of the
+       * GG bubble at q -> 0, N_F Z and w_p^2 Z^3 for a local Sigma. r = 1 - p_n^2 with p_n = <n|P|n> the weight of the
+       * cRPA target P_skij (r = 1 without one): the weighted cRPA keeps the intraband transitions with that weight.
+       * Sum_s w_s / N_k is N_F per cell. Bands that do not cross e = 0 on the mesh contribute nothing.
+       * @param sG_tskij - [INPUT] lattice Green's function on the irreducible k-points, in the mean-field orbitals
+       * @param P_skij   - [INPUT] cRPA target projector in the same basis, or empty
        * @return [npieces, 4]: w, vx, vy, vz
        */
-      static auto fermi_surface(mf::MF &mf) -> nda::array<double, 2> {
+      template<typename sArray_G_t>
+      static auto fermi_surface(mf::MF &mf, const imag_axes_ft::IAFT *ft, sArray_G_t const &sG_tskij,
+                                nda::array<ComplexType, 4> const &P_skij) -> nda::array<double, 2> {
         auto all = nda::range::all;
-        long ns = mf.nspin(), nk = mf.nkpts(), nb = mf.nbnd();
-        double mu = mf.efermi(), gs = (ns == 1 and mf.npol() == 1) ? 2.0 : 1.0;
+        auto Gt = sG_tskij.local();
+        long nt = Gt.extent(0), ns = Gt.extent(1), nkibz = Gt.extent(2), nb = Gt.extent(3), nk = mf.nkpts();
+        utils::check(ns == mf.nspin() and nkibz == mf.nkpts_ibz() and nb == mf.nbnd(),
+                     "fermi_surface: G_tskij is not on the mean-field spins, k-points and orbitals");
+        utils::check(P_skij.size() == 0 or P_skij.shape() == std::array<long, 4>{ns, nkibz, nb, nb},
+                     "fermi_surface: the cRPA target projector is not on the k-points and orbitals of G");
+        double mu = 0.0, gs = (ns == 1 and mf.npol() == 1) ? 2.0 : 1.0;
+        long iw0 = 0;
+        for (long i = 0; i < ft->nw_f(); ++i)
+          if (ft->wn_mesh_f()(i) > 0 and (ft->wn_mesh_f()(iw0) <= 0 or ft->wn_mesh_f()(i) < ft->wn_mesh_f()(iw0))) iw0 = i;
+        double w0 = ft->omega(ft->wn_mesh_f()(iw0)).imag();
+        nda::array<ComplexType, 2> I_t(nt, nt);   // G(i w0) = sum_t T_t G(t), T the transform of the unit vectors
+        nda::array<ComplexType, 1> T(nt);
+        I_t() = 0.0;
+        for (long t = 0; t < nt; ++t) I_t(t, t) = 1.0;
+        ft->tau_to_w(I_t, T, imag_axes_ft::fermion, iw0);
+        auto &comm = mf.mpi()->comm;
+        nda::array<double, 4> eZr(3, ns, nkibz, nb);
+        eZr() = 0.0;
+        for (long sk = comm.rank(); sk < ns * nkibz; sk += comm.size()) {
+          long s = sk / nkibz, k = sk % nkibz;
+          nda::array<ComplexType, 2> Gw(nb, nb);
+          Gw() = 0.0;
+          for (long t = 0; t < nt; ++t) Gw += T(t) * Gt(t, s, k, all, all);
+          nda::matrix<ComplexType> A = nda::inverse(nda::matrix<ComplexType>(Gw));
+          auto [e, V] = nda::linalg::eigenelements(nda::matrix<ComplexType>(-0.5 * (A + nda::dagger(A))));
+          nda::matrix<ComplexType> Aa = (A - nda::dagger(A)) / ComplexType(0.0, 2.0), AV(nb, nb), PV(nb, nb);
+          nda::blas::gemm(Aa, V, AV);
+          if (P_skij.size() > 0) nda::blas::gemm(nda::matrix<ComplexType>(P_skij(s, k, all, all)), V, PV);
+          for (long n = 0; n < nb; ++n) {
+            double a = 0.0, p = 0.0;
+            for (long i = 0; i < nb; ++i) {
+              a += std::real(std::conj(V(i, n)) * AV(i, n));
+              if (P_skij.size() > 0) p += std::real(std::conj(V(i, n)) * PV(i, n));
+            }
+            utils::check(a > 0.0, "fermi_surface: <n|Im G^-1(k={}, i w0)|n> = {} <= 0 for state {}: G is not causal", k, a, n);
+            eZr(0, s, k, n) = e(n);
+            eZr(1, s, k, n) = w0 / a;
+            eZr(2, s, k, n) = 1.0 - p * p;
+          }
+        }
+        comm.all_reduce_in_place_n(eZr.data(), eZr.size(), std::plus<>{});
         auto N = mf.kp_grid();
         std::vector<int> ax;
         for (int a = 0; a < 3; ++a) if (N(a) > 1) ax.push_back(a);
@@ -305,15 +354,19 @@ namespace methods {
           for (long i0 = 0; i0 < N(0); ++i0) for (long i1 = 0; i1 < N(1); ++i1) for (long i2 = 0; i2 < N(2); ++i2)
             for (size_t t = 0; t < corners.size(); ++t)
               for (long n = 0; n < nb; ++n) {
+                double z = 0.0, r = 0.0;
                 for (int j = 0; j <= d; ++j) {
                   auto const &c = corners[t][j];
-                  e[j] = mf.eigval(s, grid((i0 + c[0]) % N(0), (i1 + c[1]) % N(1), (i2 + c[2]) % N(2)), n);
+                  long k = mf.kp_to_ibz(grid((i0 + c[0]) % N(0), (i1 + c[1]) % N(1), (i2 + c[2]) % N(2)));
+                  e[j] = eZr(0, s, k, n);
+                  z += eZr(1, s, k, n) / (d + 1);
+                  r += eZr(2, s, k, n) / (d + 1);
                 }
                 double D = dos(e);
                 if (D <= 0.0) continue;
-                std::array<double, 4> w{gs * D / nsimp, 0.0, 0.0, 0.0};
+                std::array<double, 4> w{gs * z * r * D / nsimp, 0.0, 0.0, 0.0};
                 for (int l = 0; l < d; ++l)
-                  for (int a = 0; a < 3; ++a) w[a + 1] += (e[l + 1] - e[0]) * grad[t](l, a);
+                  for (int a = 0; a < 3; ++a) w[a + 1] += z * (e[l + 1] - e[0]) * grad[t](l, a);
                 pieces.push_back(w);
               }
         nda::array<double, 2> out(pieces.size(), 4);
@@ -329,13 +382,18 @@ namespace methods {
        * inside the cell. h is the head extrapolated from the mesh, so it holds that screening as the mesh sees it,
        * at the neighbouring mesh point q_a = 2 q_face along each ray; the model adds its change from q_a to q.
        * Limits: eps^-1 -> 0 at q -> 0, v = 0 (metal); eps -> 1/(1+h) + w_p^2(q^)/v^2 - chi(q_a) at v > 0 (Drude);
-       * h unchanged without Fermi-surface states (insulator). In 2D the cell is in-plane, V = 2pi/q, and the slab's
-       * dielectric function is eps_2D = 1 + (q L/2)(eps - 1), L the period along the normal.
+       * h unchanged without Fermi-surface states (insulator, Mott insulator). With "2d" in div_treatment the cell is
+       * in-plane, V = 2pi/q, and the slab's dielectric function is eps_2D = 1 + (q L/2)(eps - 1), L the period along
+       * the normal. h itself is returned for ignore_g0.
        */
+      template<typename sArray_G_t>
       static auto cell_head(nda::array<ComplexType, 1> const &h, mf::MF &mf, const imag_axes_ft::IAFT *ft,
-                            bool two_dim) -> nda::array<ComplexType, 1> {
+                            sArray_G_t const &sG_tskij, nda::array<ComplexType, 4> const &P_skij,
+                            std::string const &div_treatment) -> nda::array<ComplexType, 1> {
+        if (div_treatment == "ignore_g0") return h;
+        bool two_dim = div_treatment.find("2d") != std::string::npos;
         auto all = nda::range::all;
-        auto fs = fermi_surface(mf);
+        auto fs = fermi_surface(mf, ft, sG_tskij, P_skij);
         long nst = fs.extent(0), nw = h.size();
         if (nst == 0 and not two_dim) return h;
 
@@ -366,6 +424,9 @@ namespace methods {
           double cx = a(0, 1) * a(1, 2) - a(0, 2) * a(1, 1), cy = a(0, 2) * a(1, 0) - a(0, 0) * a(1, 2),
                  cz = a(0, 0) * a(1, 1) - a(0, 1) * a(1, 0);
           L = mf.volume() / std::sqrt(cx * cx + cy * cy + cz * cz);
+          double a3 = std::sqrt(a(2, 0) * a(2, 0) + a(2, 1) * a(2, 1) + a(2, 2) * a(2, 2));
+          utils::check(std::abs(L - a3) < 1e-6 * a3, "cell_head: a 2D treatment needs a slab cell, a3 along the normal "
+                       "of a1, a2 (a3 = {}, normal period {} bohr)", a3, L);
         }
         auto [xu, wu] = gauss_legendre(16);
         auto [xt, wt] = gauss_legendre(48);
@@ -426,10 +487,10 @@ namespace methods {
        * @param mf - [INPUT] mean-field object
        * @return - inverse of symmetric dielectric function at finite q and q = 0
        */
-      template<nda::MemoryArrayOfRank<4> Array_w_t, THC_ERI thc_t, typename communicator_t>
+      template<nda::MemoryArrayOfRank<4> Array_w_t, THC_ERI thc_t, typename communicator_t, typename sArray_G_t>
       static auto eps_inv_head_t(memory::darray_t<Array_w_t, communicator_t> &dW_tqPQ, thc_t &thc,
-                                 mf::MF &mf, const imag_axes_ft::IAFT *ft,
-                                 std::string div_treatment="gygi")
+                                 mf::MF &mf, const imag_axes_ft::IAFT *ft, sArray_G_t const &sG_tskij,
+                                 nda::array<ComplexType, 4> const &P_skij, std::string div_treatment="gygi")
       -> std::tuple<nda::array<ComplexType, 2>, nda::array<ComplexType, 1> > {
 
         // Compute the head (i.e. G=G'=0 component) of the inverse dielectric function at finite q
@@ -449,7 +510,7 @@ namespace methods {
 
         // Perform q=0 extrapolation on frequency domain data
         nda::array<ComplexType, 1> eps_inv_q0_w = 
-          extrapolate_eps_inv_q0(eps_inv_w, mf, ft, div_treatment);
+          cell_head(extrapolate_eps_inv_q0(eps_inv_w, mf, div_treatment), mf, ft, sG_tskij, P_skij, div_treatment);
 
         // Convert result back to time domain
         nda::array<ComplexType, 1> eps_inv_q0_t(nts);
@@ -470,9 +531,10 @@ namespace methods {
        * @param mf - [INPUT] mean-field object
        * @return - inverse of symmetric dielectric function at finite q and q = 0
        */
-      template<nda::MemoryArrayOfRank<4> Array_w_t, THC_ERI thc_t, typename communicator_t>
+      template<nda::MemoryArrayOfRank<4> Array_w_t, THC_ERI thc_t, typename communicator_t, typename sArray_G_t>
       static auto eps_inv_head_w(memory::darray_t<Array_w_t, communicator_t> &dW_wqPQ, thc_t &thc,
-                                 mf::MF &mf, const imag_axes_ft::IAFT *ft, std::string div_treatment="gygi")
+                                 mf::MF &mf, const imag_axes_ft::IAFT *ft, sArray_G_t const &sG_tskij,
+                                 nda::array<ComplexType, 4> const &P_skij, std::string div_treatment="gygi")
       -> std::tuple<nda::array<ComplexType, 2>, nda::array<ComplexType, 1> > {
 
         // Compute the head (i.e. G=G'=0 component) of the inverse dielectric function at finite q
@@ -486,7 +548,7 @@ namespace methods {
 
         // Perform q=0 extrapolation on frequency domain data
         nda::array<ComplexType, 1> eps_inv_q0_w = 
-          extrapolate_eps_inv_q0(eps_inv_w, mf, ft, div_treatment);
+          cell_head(extrapolate_eps_inv_q0(eps_inv_w, mf, div_treatment), mf, ft, sG_tskij, P_skij, div_treatment);
 
         return std::make_tuple(std::move(eps_inv_w), std::move(eps_inv_q0_w));
       }

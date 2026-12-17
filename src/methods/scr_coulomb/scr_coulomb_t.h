@@ -180,6 +180,9 @@ namespace solvers {
     auto eval_Pi_qdep(MBState &mb_state, THC_ERI auto &thc)
     -> memory::darray_t<memory::array<HOST_MEMORY, ComplexType, 4>, mpi3::communicator>;
 
+    // cRPA target in the orbitals of G, sum over impurities of C^dag C on their W ranges; empty without crpa
+    auto crpa_target(MBState &mb_state) const -> nda::array<ComplexType, 4>;
+
     // TODO function to return Pi(w) directly
 
     /**

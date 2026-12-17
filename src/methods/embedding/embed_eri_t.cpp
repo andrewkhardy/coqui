@@ -1430,7 +1430,8 @@ namespace methods {
 
     // Dyson for screened interaction. Here we assume particle-hole symmetry
     scr_coulomb.dyson_W_in_place(dW_wqPQ, thc);
-    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, _div_treatment);
+    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, mb_state.sG_tskij.value(),
+                                                                                 scr_coulomb.crpa_target(mb_state), _div_treatment);
     auto W_wabcd = downfold_W(thc, dW_wqPQ, B_qIPab, eps_inv_head_w);
 
     if constexpr (return_eps_inv) {
@@ -1471,7 +1472,8 @@ namespace methods {
     // Dyson for screened interaction
     // FIXME We assume particle-hole symmetry. This may not always be the case!
     scr_coulomb.dyson_W_in_place(dW_wqPQ, thc);
-    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, _div_treatment);
+    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, mb_state.sG_tskij.value(),
+                                                                                 scr_coulomb.crpa_target(mb_state), _div_treatment);
     auto W_wqabcd = downfold_Wq(thc, dW_wqPQ, B_qIPab);
 
     // projection for local quantities
@@ -1518,7 +1520,8 @@ namespace methods {
     // Dyson for screened interaction
     // FIXME We assume particle-hole symmetry. This may not always be the case!
     scr_coulomb.dyson_W_in_place(dW_wqPQ, thc);
-    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, _div_treatment);
+    auto [eps_inv_head_wq, eps_inv_head_w] = solvers::div_utils::eps_inv_head_w(dW_wqPQ, thc, *_MF, &ft, mb_state.sG_tskij.value(),
+                                                                                 scr_coulomb.crpa_target(mb_state), _div_treatment);
 
     auto dV_qPQ = thc.dZ({1, 1, mpi->comm.size()});
     // dV_qPQ = dV_qPQ + dW_wqPQ[0,...]

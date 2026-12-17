@@ -99,7 +99,8 @@ namespace solvers {
     // b) pgrid and bsize of dW_tqPQ are forced to be the same as in dPi_tqPQ
     auto dW_tqPQ = dyson_W_from_Pi_tau<false>(dPi_tqPQ, thc, true);
     auto [eps_inv_head_q, eps_inv_head] =
-        div_utils::eps_inv_head_t(dW_tqPQ, thc, *thc.MF(), _ft, _div_treatment);
+        div_utils::eps_inv_head_t(dW_tqPQ, thc, *thc.MF(), _ft, mb_state.sG_tskij.value(),
+                                  crpa_target(mb_state), _div_treatment);
     mb_state.eps_inv_head = eps_inv_head;
 
     // make routine to transposed distributed arrays over any 2 indices, so should
@@ -296,6 +297,23 @@ namespace solvers {
     }
 
     return dPi_tqPQ;
+  }
+
+  auto scr_coulomb_t::crpa_target(MBState &mb_state) const -> nda::array<ComplexType, 4> {
+    if (_screen_type.find("crpa") == std::string::npos) return {};
+    utils::check(mb_state.proj_boson.has_value(), "scr_coulomb_t::crpa_target: projector is missing in the crpa mode.");
+    auto const &proj = mb_state.proj_boson.value().proj_fermi();
+    auto C = proj.C_skIai();
+    auto G = mb_state.sG_tskij.value().local();
+    long ns = G.extent(1), nk = G.extent(2), nb = G.extent(3), nImps = C.extent(2), nImpOrbs = C.extent(3), nOrbs_W = C.extent(4);
+    nda::array<ComplexType, 4> P(ns, nk, nb, nb);
+    P() = 0.0;
+    for (long s = 0; s < ns; ++s) for (long k = 0; k < nk; ++k) for (long I = 0; I < nImps; ++I) {
+      long o = proj.W_rng()[I].first();
+      for (long i = 0; i < nOrbs_W; ++i) for (long j = 0; j < nOrbs_W; ++j)
+        for (long a = 0; a < nImpOrbs; ++a) P(s, k, o + i, o + j) += std::conj(C(s, k, I, a, i)) * C(s, k, I, a, j);
+    }
+    return P;
   }
 
   auto scr_coulomb_t::eval_Pi_qdep(MBState &mb_state, THC_ERI auto &thc)
