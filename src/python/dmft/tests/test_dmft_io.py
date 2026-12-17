@@ -50,6 +50,21 @@ def test_save_and_reload(tmp_path):
     assert np.allclose(loaded[1]['Sigma_infty'][0], 4.0)
 
 
+
+def test_impurities_kept_apart(tmp_path):
+    """Each impurity gets its own stored keys only: one impurity's optional key does not reach another."""
+    h5 = str(tmp_path / "chk.h5")
+    second = _results(2.0)
+    del second['density']
+    with HDFArchive(h5, 'w') as ar:
+        ar.create_group("dmft")
+        save_impurities(ar["dmft"], impurity_results=[_results(1.0), second], iteration=0)
+        ar["dmft"]["final_iter"] = 0
+    loaded = [{}, {}]
+    update_impurity_results_from_chkpt(loaded, h5)
+    assert loaded[0]['density'] == 1.0 and 'density' not in loaded[1]
+    assert np.allclose(loaded[1]['Sigma_infty'][0], 2.0)
+
 def test_required_keys(tmp_path):
     """A results dict without Sigma_imp or Pi_imp is refused."""
     with HDFArchive(str(tmp_path / "chk.h5"), 'w') as ar:
