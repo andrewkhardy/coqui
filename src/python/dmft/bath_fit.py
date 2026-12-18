@@ -26,20 +26,20 @@ Each is, when causal, a particle-hole symmetric bosonic response of one sign,
 
     A(i nu) = - int_0^inf dw B(w) 2w / (w^2 + nu^2),   B(w) >= 0 (a matrix),
 
-i.e. a sum of poles R_p / (i nu - p) with sign(p) R_p >= 0: -(W_loc - V) = V chi V and
+i.e. a sum of poles R_p p / (i nu - p) with R_p >= 0: -(W_loc - V) = V chi V and
 -(U - V) are screening (chi >= 0), and Pi_imp = -chi_irr. The guard checks that form on the DLR
-nodes and, only when it fails, projects onto it: the TRIQS bosonic DLR expansion
-A(i nu) = sum_{w_l != 0} c_l tanh(beta w_l / 2) / (i nu - w_l) - (beta/2) c_0 delta_{nu,0} is
-compressed to few poles (adapol.approx_sop_tol), each residue is projected onto its causal cone
-(Hermitian part, eigenvalues of sign(p) R clipped at 0; c_0 >= 0), and A is rebuilt on the same nodes.
-A fermionic one is causal as a sum of poles R_p / (i w - p) with every R_p >= 0, so A(tau) <= 0; its DLR expansion
-is compressed and projected the same way.
+nodes and, only when it fails, projects onto it: the nearest such pole sum, with the poles fixed on A's DLR real
+frequencies and positive semidefinite weights fitted by adapol (``causal_fit``), evaluated on the same nodes.
+A fermionic one is causal as a sum of poles R_p / (i w - p) with every R_p >= 0, so A(tau) <= 0; it is fitted the
+same way.
 
 The exact quantities are causal, and the causal ones form a convex set: projecting onto it never moves an estimate
 away from the exact value. So a QMC estimate is projected whatever its violation (``causal_projection``); only a
 deterministic quantity stops a run when its violation is beyond noise (``causal_guard``).
 """
+import warnings
 import numpy as np
+from scipy.sparse.csgraph import connected_components
 from triqs.gfs import make_gf_dlr, make_gf_dlr_imtime
 from coqui import app_log
 from coqui.dmft.io import on_master
@@ -64,6 +64,17 @@ def _from_matrices(M, shape):
         n = shape[1]
         return np.swapaxes(M.reshape(len(M), n, n, n, n), 3, 4)
     return M
+
+
+def _pair_basis(n):
+    """Orthogonal (n*n, n*n): columns e_aa, (e_ab + e_ba) / sqrt 2, then (e_ab - e_ba) / sqrt 2 (a < b), the product
+    basis split into pairs even and odd under a <-> b, which real orbitals never couple."""
+    a, b = np.triu_indices(n, 1)
+    O, d, k = np.zeros((n * n, n * n)), np.arange(n), n + np.arange(len(a))
+    O[d * n + d, d] = 1.0
+    O[a * n + b, k] = O[b * n + a, k] = O[a * n + b, k + len(a)] = np.sqrt(0.5)
+    O[b * n + a, k + len(a)] = -np.sqrt(0.5)
+    return O
 
 
 def _dd(data):
@@ -137,50 +148,52 @@ def causality_significance(samples):
     return causality_violation(mean), float(z.max()), float(critical)
 
 
-def causal_fit(A, violation):
+def causal_fit(A):
     """
-    The causal projection of ``A`` (see the module docstring), on A's mesh; ``violation`` is A's
-    ``causality_violation``.
+    The causal projection of ``A`` (see the module docstring), on A's mesh: the causal function nearest A in least
+    squares over the fitted nodes (every node of a fermionic A; nu >= 0 of a bosonic one, even in nu, its fit taken
+    real). Its poles are fixed on A's DLR real frequencies (+- each, and 0, for a boson), so only their weights are
+    fitted: adapol's positive semidefinite weight fit (``get_weight``, the "sdp" step of ``hybfit``), a convex problem
+    with one answer, for A / max |A| (adapol's tolerances are absolute). Those poles carry a causal A to ~4e-10 of
+    max |A| (a continuous band at beta 1000, w_max 10, eps 1e-11; 6e-8 at beta 20, w_max 5, eps 1e-10), so A moves
+    only as far as causality demands, to that floor. ``obtain_orbitals`` keeps each weight's PSD part,
+    so the result is causal however accurately the solver converged.
 
-    TRIQS's bosonic DLR coefficients c_l are those of A(tau) = -sum_l c_l K(tau, w_l) with the
-    fermionic kernel K(tau, w) = e^{-w tau} / (1 + e^{-beta w}), which adapol compresses
-    (``approx_sop_tol`` on its fermionic sampling grid, where the w = 0 node is regular) to
-    A(tau) = -sum_q s_q K(tau, q). At the bosonic frequencies a term is
-    s_q tanh(beta q / 2) / (i nu - q) (-beta s_q / 2 delta_{nu,0} at q = 0), so A is causal exactly
-    when every s_q is positive semidefinite: each s_q is replaced by its PSD part (Hermitian,
-    eigenvalues clipped at 0). The compression tolerance starts at the larger of the mesh's eps and the
-    violation (relative: A is known no better) and is raised tenfold until adapol meets it, up to 10%.
+    The fit's interior point costs ~(poles x m^2 / 2)^3 for m x m weights, so it runs on each block A splits into:
+    a product-basis A is turned into pairs even and odd under a <-> b (``_pair_basis``; real orbitals leave the odd
+    ones 0), and then cut where its coupling is below the mesh's eps.
     """
     try:
-        from adapol import approx_sop_tol
+        from adapol import get_weight, obtain_orbitals, eval_with_pole
     except ImportError as e:
-        raise ImportError("the causal projection of a bosonic quantity of GW+EDMFT requires adapol >= 0.2 "
-                          "(https://github.com/flatironinstitute/adapol); install it to continue.") from e
-    beta, fermion = A.mesh.beta, str(A.mesh.statistic) == "Fermion"
-    coef = make_gf_dlr(A)
-    w = np.array([x.value for x in coef.mesh]) / beta
-    C = _matrices(coef.data)
-    scale = float(np.abs(A.data).max())
-    tol = max(A.mesh.eps, violation) * scale
-    while True:
-        try:
-            poles, residues, _ = approx_sop_tol(w, C, tol, beta)
-            break
-        except (ValueError, AssertionError, np.linalg.LinAlgError):
-            tol *= 10
-            if tol > 0.1 * scale:
-                raise RuntimeError("causal_fit: adapol found no pole compression within 10% of the data")
+        raise ImportError("the causal projection of GW+EDMFT requires adapol's PSD pole-weight fit (branch coqui of "
+                          "flatironinstitute/adapol, on 402b35f) and cvxpy") from e
+    fermion = str(A.mesh.statistic) == "Fermion"
+    statistics = "Fermion" if fermion else "Boson"
     z = np.array([complex(x) for x in A.mesh])
-    M = np.zeros((len(z),) + C.shape[1:], dtype=complex)
-    for q, S in zip(poles.real, residues):
-        e, v = np.linalg.eigh(0.5 * (S + S.conj().T))
-        S = (v * np.clip(e, 0.0, None)) @ v.conj().T
-        if fermion:
-            M += S / (z[:, None, None] - q)
-        elif abs(q) * beta > 1e-10:
-            M += np.tanh(beta * q / 2) / (z[:, None, None] - q) * S
-        else:
-            M[np.argmin(np.abs(z))] += -(beta / 2) * S
+    w = np.sort([x.value for x in make_gf_dlr(A).mesh]) / A.mesh.beta
+    O = _pair_basis(A.data.shape[1]) if A.data.ndim == 5 else np.eye(A.data.shape[1])
+    C = O.T @ (_matrices(A.data) if fermion else _matrices(A.data).real) @ O
+    scale, floor = float(np.abs(C).max()), A.mesh.eps * float(np.abs(C).max())
+    if fermion:
+        poles, fit = w, slice(None)
+    else:
+        a = np.unique(np.abs(w[w != 0]))
+        poles, fit = np.concatenate([[0.0], a, -a]), z.imag >= 0
+    M = np.zeros(C.shape, dtype=complex)
+    nb, label = connected_components(np.abs(C).max(0) > floor, directed=False)
+    for b in (np.flatnonzero(label == i) for i in range(nb)):
+        Cb = C[:, b[:, None], b]
+        if np.abs(Cb).max() <= floor:
+            continue
+        with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore")             # adapol's 0/0 at the zero pole and nu = 0, cvxpy's notices
+            R = get_weight(poles, z[fit], Cb[fit].astype(complex) / scale, cleanflag=False, complex=fermion,
+                           statistics=statistics)[0]
+            p, _, W = obtain_orbitals(poles, R, svdtol=0.0)
+            if len(p):
+                M[:, b[:, None], b] = scale * eval_with_pole(p, z, W, statistics=statistics)
+    M = O @ M @ O.T
     out = A.copy()
     out.data[:] = _from_matrices(M if fermion else M.real.astype(complex), A.data.shape)
     return out
@@ -201,10 +214,10 @@ def causal_projection(A, name):
     before = causality_violation(A)
     if before <= A.mesh.eps:
         return A, before
-    fit = on_master(causal_fit, A, before)
+    fit = on_master(causal_fit, A)
     after = causality_violation(fit)
     app_log(1, f"Causal projection: {name} violation {before:.2e} -> {after:.2e}, "
-               f"max |change| {float(np.abs(fit.data - A.data).max()):.2e}\n")
+               f"max |change| / max |A| {float(np.abs(fit.data - A.data).max() / np.abs(A.data).max()):.2e}\n")
     if after > CAUSAL_TOL:
         raise RuntimeError(f"causal_projection: {name} is still not causal after the causal projection "
                            f"(violation {after:.2e} > {CAUSAL_TOL:.0e})")

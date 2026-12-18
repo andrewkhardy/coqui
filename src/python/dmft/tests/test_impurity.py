@@ -296,6 +296,8 @@ def test_causal_projection():
     S.data[:, 1, 1] -= 0.05 / (z - 0.2)
     P, v = causal_projection(S, "negative weight")
     assert v > CAUSAL_TOL and causality_violation(P) <= CAUSAL_TOL
+    # the nearest causal function is 0.026 max |S| away; dropping the negative pole (0.19) is not a projection
+    assert np.abs(P.data - S.data).max() < 0.1 * np.abs(S.data).max()
 
 
 def test_causality_significance():
