@@ -28,10 +28,11 @@ Each is, when causal, a particle-hole symmetric bosonic response of one sign,
 
 i.e. a sum of poles R_p p / (i nu - p) with R_p >= 0: -(W_loc - V) = V chi V and
 -(U - V) are screening (chi >= 0), and Pi_imp = -chi_irr. The guard checks that form on the DLR
-nodes and, only when it fails, projects onto it: the nearest such pole sum, with the poles fixed on A's DLR real
-frequencies and positive semidefinite weights fitted by adapol (``causal_fit``), evaluated on the same nodes.
-A fermionic one is causal as a sum of poles R_p / (i w - p) with every R_p >= 0, so A(tau) <= 0; it is fitted the
-same way.
+nodes (their Pick matrix, ``causality_violation``) and, only when it fails, projects onto it: the nearest such pole
+sum, with the poles fixed on A's DLR real frequencies and positive semidefinite weights fitted by adapol
+(``causal_fit``), evaluated on the same nodes.
+A fermionic one is causal as a sum of poles R_p / (i w - p) with every R_p >= 0; it is checked and fitted
+the same way.
 
 The exact quantities are causal, and the causal ones form a convex set: projecting onto it never moves an estimate
 away from the exact value. So a QMC estimate is projected whatever its violation (``causal_projection``); only a
@@ -40,11 +41,12 @@ deterministic quantity stops a run when its violation is beyond noise (``causal_
 import warnings
 import numpy as np
 from scipy.sparse.csgraph import connected_components
-from triqs.gfs import make_gf_dlr, make_gf_dlr_imtime
+from triqs.gfs import make_gf_dlr
 from coqui import app_log
 from coqui.dmft.io import on_master
 
-# a projection leaves at most CAUSAL_TOL (relative to max |A|); above CAUSAL_MAX a deterministic input is wrong
+# a projection leaves a violation of at most CAUSAL_TOL; a deterministic input it moves by more than CAUSAL_MAX of
+# max |A| is wrong
 CAUSAL_TOL = 1e-5
 CAUSAL_MAX = 1e-2
 
@@ -77,75 +79,83 @@ def _pair_basis(n):
     return O
 
 
-def _dd(data):
-    """The density-density block A[a, a, b, b] of a product-basis array, or the array itself."""
-    if data.ndim == 5:
-        a = np.arange(data.shape[1])
-        return data[:, a[:, None], a[:, None], a[None, :], a[None, :]]
-    return data
-
-
 def causality_violation(A):
     r"""
-    How far ``A`` (a Gf on a bosonic DLR Matsubara mesh) is from the causal form above, relative to
-    max |A|: the largest over the nodes nu >= 0 of |Im A|, of the positive eigenvalues of A(i nu)
-    (-A >= 0), and of the negative eigenvalues of A(i nu_{k+1}) - A(i nu_k) (-A decreases with |nu|),
-    on the density-density block. 0 for a causal A. A fermionic A: the largest positive eigenvalue of A(tau) at
-    its DLR tau nodes, relative to max |A(tau)|.
+    How far the values of ``A`` (a Gf on a DLR Matsubara mesh) at its nodes are from those of a causal function,
+    relative to max |A|: the largest negative eigenvalue of their Pick matrix, and the largest part of them that
+    must vanish. 0 exactly when some causal function takes these values (Nevanlinna-Pick), up to a constant and a
+    linear term no finite set of nodes can tell apart. Not a distance (a bump at one node reads ~30x less, a shift at
+    every node a few times more): ``causal_fit``'s change is.
+
+    A fermionic A = sum_p R_p / (z - p): -A is a Nevanlinna function, so the Pick matrix of its nodes z_k = i w_k,
+    w_k > 0, P_kl = 2 sqrt(w_k w_l) (-A_k + A_l^dag) / (z_k - conj z_l)
+    = sum_p R_p 2 sqrt(w_k w_l) / ((p - z_k)(p - conj z_l)), is positive semidefinite (the sqrt factors put it in
+    units of A: |P_kl| <= 2 max |A|); A(-i w) = A(i w)^dag.
+    A bosonic A = sum_p R_p p / (z - p), even in p: -z A(z) = sum_p R_p p^2 / (p - z) is one too, so over the nodes
+    nu_k >= 0 P_kl = -(nu_k A_k + nu_l A_l) / (nu_k + nu_l) (P_00 = -A(0)) is positive semidefinite; it holds
+    -A >= 0 and -A decreasing in |nu| as its 1 x 1 and 2 x 2 minors. Every product-basis component is in it (the
+    order of ``_matrices``), and A is real symmetric.
     """
-    t, im, scale = _causality_terms([A])
-    return max(float(t.max(initial=0.0)), float(np.abs(im).max(initial=0.0))) / max(float(scale[0]), 1e-300)
+    P, zero, scale = _pick([A])
+    return max(-float(np.linalg.eigvalsh(P[0])[0]), float(np.abs(zero).max(initial=0.0))) / max(float(scale[0]), 1e-300)
 
 
-def _causality_terms(samples):
-    """
-    The conditions of ``causality_violation`` for each Gf of ``samples`` (one mesh), in the frames where those of
-    the samples' mean are diagonal: linear in the sample, and for a single sample its eigenvalues. Returns, one row
-    per sample, the terms that are <= 0 when causal, those that vanish when causal (Im A), and max |A|.
-    """
-    def along(H):
-        u = np.linalg.eigh(H.mean(0))[1]
-        return np.einsum("kai,jkab,kbi->jki", u.conj(), H, u).real.reshape(len(H), -1)
-
+def _pick(samples):
+    """The Pick matrix of ``causality_violation`` for each Gf of ``samples`` (one mesh), the parts that vanish when
+    causal (real and imaginary), and max |A|: linear in the sample."""
+    z = np.array([complex(x) for x in samples[0].mesh])
+    D = np.array([_matrices(g.data) for g in samples])
     if str(samples[0].mesh.statistic) == "Fermion":
-        T = np.array([make_gf_dlr_imtime(make_gf_dlr(g)).data for g in samples])
-        H = 0.5 * (T + np.conj(np.swapaxes(T, -1, -2)))
-        return along(H), np.zeros((len(T), 0)), np.abs(T).max(axis=(1, 2, 3))
-    nu = np.array([complex(w).imag for w in samples[0].mesh])
-    pos = np.flatnonzero(nu >= 0)[np.argsort(nu[nu >= 0])]
-    D = np.array([_dd(g.data)[pos] for g in samples])
-    H = 0.5 * (D + np.conj(np.swapaxes(D, -1, -2))).real
-    t = along(H) if H.shape[1] < 2 else np.concatenate([along(H), -along(np.diff(H, axis=1))], axis=1)
-    return t, D.imag.reshape(len(D), -1), np.abs(D).reshape(len(D), -1).max(axis=1)
+        up = np.flatnonzero(z.imag > 0)
+        w, Au = z[up].imag, D[:, up]
+        Ah = np.conj(np.swapaxes(Au, -1, -2))
+        c = 2j * np.sqrt(np.outer(w, w)) / (w[:, None] + w[None, :])
+        P = c[None, :, :, None, None] * (Au[:, :, None] - Ah[:, None, :])
+        zero = D[:, np.abs(z[None, :] - np.conj(z[up])[:, None]).argmin(axis=1)] - Ah
+    else:
+        up = np.flatnonzero(z.imag >= 0)
+        nu, Au = z[up].imag, D[:, up]
+        H = 0.5 * (Au + np.swapaxes(Au, -1, -2)).real
+        S = nu[:, None] + nu[None, :]
+        a = np.divide(nu[:, None], S, out=np.full(S.shape, 0.5), where=S > 0)
+        P = -(a[None, :, :, None, None] * H[:, :, None] + a.T[None, :, :, None, None] * H[:, None, :])
+        zero = Au - H
+    k, m = P.shape[1], P.shape[3]
+    zero = zero.reshape(len(D), -1)
+    return (P.transpose(0, 1, 3, 2, 4).reshape(len(D), k * m, k * m), np.concatenate([zero.real, zero.imag], axis=1),
+            np.abs(Au).reshape(len(D), -1).max(axis=1))
 
 
 def causality_significance(samples):
     r"""
     Whether independent estimates ``samples`` of one causal quantity (Gfs on one DLR mesh, at least two) violate
-    causality beyond their noise. Each condition of ``causality_violation``, taken in the frames where the mean's
-    are diagonal, is linear in the data: its value for the mean is the mean of its values, and their spread over
-    the samples its standard error, so on the causal boundary it is a Student t with n - 1 degrees of freedom. The
-    largest t among the conditions the mean violates beyond the mesh's eps is compared with the one-sided 3-sigma
-    level, Bonferroni-corrected over every condition with a spread (an Im part counted twice: it is two-sided; one
-    without spread is deterministic, and its t infinite when violated). The violation itself, a maximum over many
-    conditions, grows with their number on pure noise and has no error bar.
+    causality beyond their noise. Each sample's Pick matrix (``causality_violation``) is read along the most negative
+    direction of the others' mean: chosen without it, so for a causal exact value its expectation is >= 0, and the
+    mean of these readings over their standard error is a one-sided Student t with n - 1 degrees of freedom. The
+    mean's own most negative eigenvalue would pick the largest of ~(nodes x components) noise directions: pure noise
+    reads t ~ 20 at five orbitals. Each part that must vanish is linear and fixed: its t is two-sided. The Pick test
+    and the vanishing parts each get half of the one-sided 3-sigma level, the latter Bonferroni-corrected over those
+    with a spread, so the hundreds of them do not dilute the Pick test (a condition without spread is
+    deterministic, and its t infinite when violated). Conditions within the mesh's eps of 0 count as met.
 
     Returns
     -------
     (float, float, float)
-        The mean's ``causality_violation``, the largest t, and its critical value.
+        The mean's ``causality_violation``, and the t and critical value of the test nearest rejection.
     """
     from scipy.stats import norm, t as student_t
     n, mean = len(samples), samples[0].copy()
     mean.data[:] = np.mean([g.data for g in samples], axis=0)
-    t, im, scale = _causality_terms(list(samples) + [mean])
-    excess = np.concatenate([t[-1], np.abs(im[-1])])
-    se = np.concatenate([t[:-1], im[:-1]], axis=1).std(axis=0, ddof=1) / np.sqrt(n)
+    P, zero, scale = _pick(list(samples))
+    v = np.array([np.linalg.eigh((P.sum(0) - P[j]) / (n - 1))[1][:, 0] for j in range(n)])
+    x = np.concatenate([-np.einsum("ja,jab,jb->j", v.conj(), P, v).real[:, None], zero], axis=1)
+    excess = np.concatenate([x[:, :1].mean(0), np.abs(x[:, 1:].mean(0))])
+    se = x.std(axis=0, ddof=1) / np.sqrt(n)
     z = np.divide(excess, se, out=np.full_like(excess, np.inf), where=se > 0)
-    z[excess <= mean.mesh.eps * scale[-1]] = 0.0
-    tests = max(int((se[:t.shape[1]] > 0).sum() + 2 * (se[t.shape[1]:] > 0).sum()), 1)
-    critical = student_t.isf(norm.sf(3.0) / tests, n - 1)
-    return causality_violation(mean), float(z.max()), float(critical)
+    z[excess <= mean.mesh.eps * scale.mean()] = 0.0
+    critical = student_t.isf(norm.sf(3.0) / 2 / np.array([1, max(2 * int((se[1:] > 0).sum()), 1)]), n - 1)
+    i = int(np.argmax(z / np.repeat(critical, [1, len(z) - 1])))
+    return causality_violation(mean), float(z[i]), float(critical[min(i, 1)])
 
 
 def causal_fit(A):
@@ -226,11 +236,13 @@ def causal_projection(A, name):
 
 def causal_guard(A, name):
     """
-    ``causal_projection`` of a deterministic ``A`` (no sampling noise): raises RuntimeError if the violation exceeds
-    ``CAUSAL_MAX`` (a wrong input is not projected).
+    ``causal_projection`` of a deterministic ``A`` (no sampling noise): raises RuntimeError if the projection moves it
+    by more than ``CAUSAL_MAX`` of max |A| (a wrong input is not projected; the violation, a Pick eigenvalue, is no
+    distance).
     """
-    before = causality_violation(A)
-    if before > CAUSAL_MAX:
-        raise RuntimeError(f"causal_guard: {name} violates causality by {before:.2e} > {CAUSAL_MAX:.0e}, "
-                           "beyond noise: the input is wrong and is not projected")
-    return causal_projection(A, name)[0]
+    P = causal_projection(A, name)[0]
+    change = float(np.abs(P.data - A.data).max() / np.abs(A.data).max()) if P is not A else 0.0
+    if change > CAUSAL_MAX:
+        raise RuntimeError(f"causal_guard: {name} is {change:.2e} of its max |A| from causal, beyond noise "
+                           f"(> {CAUSAL_MAX:.0e}): the input is wrong and is not projected")
+    return P

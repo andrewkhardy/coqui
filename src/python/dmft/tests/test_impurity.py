@@ -16,7 +16,7 @@ from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater, blk_arr_to_arr
 from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import (causality_violation, causality_significance, causal_guard, causal_projection,
-                                 CAUSAL_TOL, CAUSAL_MAX)
+                                 _from_matrices, CAUSAL_TOL, CAUSAL_MAX)
 from coqui.dmft.triqs_utils import eval_on_points
 
 BETA = 20.0
@@ -263,20 +263,39 @@ def test_polarization_dyson():
 
 def test_causality_guard():
     """A causal screening passes the guard unchanged (no adapol needed); a small positive bump violates it, and
-    its projection is causal; a large one raises."""
+    its projection (6e-3 of max |A| away) is causal; a large one (1.6e-2 away) raises."""
     A = Gf(mesh=MESH_B, target_shape=(2, 2))
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7) + screening([[0.2, 0.0], [0.0, 0.4]], 2.0)
     assert causality_violation(A) <= CAUSAL_TOL
     assert causal_guard(A, "causal") is A
+    pytest.importorskip("adapol")
     C = A.copy()
     C.data[:, 0, 0] += 0.05
     with pytest.raises(RuntimeError):
         causal_guard(C, "wrong")
     B = A.copy()
     B.data[:, 0, 0] += 0.02
-    assert CAUSAL_TOL < causality_violation(B) < CAUSAL_MAX
-    pytest.importorskip("adapol")
+    assert causality_violation(B) > CAUSAL_TOL
     assert causality_violation(causal_guard(B, "bumped")) <= CAUSAL_TOL
+
+
+def test_causality_violation_complete():
+    """Violations the old necessary conditions missed: a negative pole beside a larger positive one keeps
+    Sigma(tau) <= 0, and a positive exchange component of a product-basis screening leaves its density-density
+    block causal. Both read as violations, and the causal ones as 0."""
+    z = np.array([complex(w) for w in MESH_F])
+    S = Gf(mesh=MESH_F, target_shape=(1, 1))
+    S.data[:, 0, 0] = 0.5 / (z - 0.4)
+    assert causality_violation(S) < 1e-12
+    S.data[:, 0, 0] -= 0.1 / (z - 0.45)
+    assert causality_violation(S) > CAUSAL_TOL
+    X = np.random.default_rng(5).normal(size=(4, 4))
+    W = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))
+    W.data[:] = _from_matrices(screening(X @ X.T, 0.7).astype(complex), W.data.shape)
+    assert causality_violation(W) < 1e-12
+    W.data[:, 0, 1, 0, 1] += 0.05 * np.abs(W.data).max()      # M[(01), (10)]: an exchange-type entry, off the dd block
+    W.data[:, 1, 0, 1, 0] += 0.05 * np.abs(W.data).max()
+    assert causality_violation(W) > CAUSAL_TOL
 
 
 def test_causal_projection():
@@ -287,7 +306,8 @@ def test_causal_projection():
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7)
     A.data[:, 0, 0] += 0.05
     P, v = causal_projection(A, "bumped")
-    assert v > CAUSAL_MAX and causality_violation(P) <= CAUSAL_TOL
+    assert v > CAUSAL_TOL and causality_violation(P) <= CAUSAL_TOL
+    assert np.abs(P.data - A.data).max() > CAUSAL_MAX * np.abs(A.data).max()
     z = np.array([complex(w) for w in MESH_F])
     S = Gf(mesh=MESH_F, target_shape=(2, 2))
     S.data[:] = (np.array([[0.5, 0.1], [0.1, 0.3]])[None] / (z - 0.4)[:, None, None]
