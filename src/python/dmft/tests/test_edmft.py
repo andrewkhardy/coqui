@@ -139,7 +139,7 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
         shutil.copy("./svo_dlr.mbpt.h5", f"{out}/svo_dlr.mbpt.h5")
     mpi.barrier()
     gw = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10)
-    cd.run_gw_edmft(gw, solve_generic, 1, n_cycles=2000, random_seed=5, fit_eps=1e-2)
+    cd.run_gw_edmft(gw, solve_generic, 1, n_cycles=2000, random_seed=5)
     mpi.barrier()
     if mpi.root():
         with HDFArchive(f"{out}/svo_dlr.mbpt.h5", 'r') as ar:
