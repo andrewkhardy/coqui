@@ -53,19 +53,16 @@ CAUSAL_MAX = 1e-2
 
 def _matrices(data):
     """(nnu, m, m) view of a (nnu, n, n) density-density or (nnu, n, n, n, n) product-basis array:
-    the product basis as M[(ab), (dc)] = A[a, b, c, d], the order in which -A is a Gram matrix
-    (A[a, b, c, d] couples c^dag_b c_a with c^dag_c c_d = (c^dag_d c_c)^dag)."""
+    the product basis as M[(ab), (cd)] = A[a, b, c, d], the order in which -A is a Gram matrix
+    (``weiss.eval_pi_rpa``: A[a, b, c, d] couples c^dag_a c_b with c^dag_d c_c = (c^dag_c c_d)^dag)."""
     if data.ndim == 5:
         n = data.shape[1]
-        return np.swapaxes(data, 3, 4).reshape(len(data), n * n, n * n)
+        return data.reshape(len(data), n * n, n * n)
     return data
 
 
 def _from_matrices(M, shape):
-    if len(shape) == 5:
-        n = shape[1]
-        return np.swapaxes(M.reshape(len(M), n, n, n, n), 3, 4)
-    return M
+    return M.reshape(shape)
 
 
 def _pair_basis(n):

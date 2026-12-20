@@ -293,9 +293,24 @@ def test_causality_violation_complete():
     W = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))
     W.data[:] = _from_matrices(screening(X @ X.T, 0.7).astype(complex), W.data.shape)
     assert causality_violation(W) < 1e-12
-    W.data[:, 0, 1, 0, 1] += 0.05 * np.abs(W.data).max()      # M[(01), (10)]: an exchange-type entry, off the dd block
-    W.data[:, 1, 0, 1, 0] += 0.05 * np.abs(W.data).max()
+    W.data[:, 0, 1, 1, 0] += 0.05 * np.abs(W.data).max()      # M[(01), (10)]: an exchange-type entry, off the dd block
+    W.data[:, 1, 0, 0, 1] += 0.05 * np.abs(W.data).max()
     assert causality_violation(W) > CAUSAL_TOL
+
+
+def test_causality_order_is_the_bubbles():
+    """CoQui's own bubble (weiss.eval_pi_rpa) of free degenerate levels is causal in causality_violation's order:
+    its orbital-changing pairs (Pi[0, 1, 0, 1], a pole at 0) are on the diagonal of the Gram matrix, not off it."""
+    from coqui.dmft.weiss import eval_pi_rpa
+    from coqui.dmft.triqs_utils import gf_dlr_from_ir
+    from coqui.utils.imag_axes_ft import IAFT
+    iaft = IAFT(BETA, 5.0, eps=1e-10, verbose=False)
+    tau, e = iaft.tau_mesh('f'), 0.3
+    G = np.zeros((len(tau), 1, 2, 2), complex)
+    G[:, 0, 0, 0] = G[:, 0, 1, 1] = -np.exp(-e * tau) / (1 + np.exp(-BETA * e))
+    Pi = gf_dlr_from_ir(iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=False), 'b'), iaft, MESH_B)
+    assert abs(Pi.data[list(NU).index(0.0), 0, 1, 0, 1]) > 1e-2
+    assert causality_violation(Pi) < CAUSAL_TOL
 
 
 def test_causal_projection():
