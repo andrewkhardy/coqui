@@ -52,7 +52,7 @@ from coqui.dmft.weiss import (get_proj_info, chemistry_to_product_basis, product
                               hubbard_kanamori_coulomb, make_hermitian)
 from coqui.dmft.triqs_utils import (dlr_meshes, gf_dlr_from_ir, gf_dlr_to_ir, gf_dlr_to_ir_phsym,
                                     blk_arr_to_arr, arr_to_blk_arr)
-from coqui.dmft.bath_fit import causal_guard
+from coqui.dmft.bath_fit import causal_guard, causal_projection
 from coqui.dmft.impurity import max_tau_norm, bosonic_weiss
 from coqui.dmft.io import print_title_box, save_impurities, update_impurity_results_from_chkpt
 
@@ -73,6 +73,43 @@ def _mix(curr, prev, mixing):
             raise ValueError(f"lattice::_mix: shape mismatch {c.shape} vs {p.shape}")
         c *= mixing
         c += (1 - mixing) * p
+
+
+def _damp_polarization(Pi, Pi_prev, U, V, mixing):
+    r"""
+    Pi_imp damped in the impurity's charge susceptibility: with the solve's :math:`U' = V + U`,
+    :math:`\chi = [\Pi U' - 1]^{-1} \Pi` of the solve and of ``Pi_prev``, mixed as
+    :math:`\chi \leftarrow m \chi + (1 - m) \chi_{prev}`, and :math:`\Pi = \chi [U' \chi - 1]^{-1}`.
+    Pi is the bosonic self-energy, singular where U' chi = 1; a solve whose U is not yet self-consistent
+    can measure a chi beyond that pole (LNO Fmmm cycle 0: max eig U' chi 1.12, Pi_imp up to 180 / Ha),
+    and a linear mix of Pi keeps the pole while a mix of chi, a causal correlation function, does not.
+    The fixed point is the same. Raises when the damped chi still reaches the pole.
+
+    Pi, Pi_prev : Gf on the bosonic DLR mesh, target (n, n) (density-density) or (n, n, n, n)
+    U : Gf, target (n, n, n, n), the retarded interaction of the solve; V : ndarray (n, n, n, n)
+    """
+    n = V.shape[0]
+    up = V[None] + U.data
+    if len(Pi.target_shape) == 2:
+        a = np.arange(n)
+        up = up[:, a[:, None], a[:, None], a[None, :], a[None, :]]
+    N = n * n if len(Pi.target_shape) == 4 else n
+    up = up.reshape(-1, N, N)
+    eye = np.eye(N)
+
+    def chi(P):
+        p = P.data.reshape(-1, N, N)
+        return np.linalg.solve(p @ up - eye, p)
+
+    c = mixing * chi(Pi) + (1 - mixing) * chi(Pi_prev)
+    eig = max(np.linalg.eigvals(u @ x).real.max() for u, x in zip(up, c))
+    if eig >= 1.0 - 2e-5:
+        raise RuntimeError(f"_damp_polarization: the damped chi has max eig(U' chi) = {eig:.6f} >= 1")
+    out = Pi.copy()
+    out.data[:] = np.linalg.solve(np.swapaxes(up @ c - eye, 1, 2), np.swapaxes(c, 1, 2)).swapaxes(1, 2).reshape(
+        out.data.shape)
+    app_log(1, f"  Pi_imp damped in chi (mixing {mixing}): max eig(U' chi) {eig:.3f}")
+    return out
 
 
 class Lattice:
@@ -264,7 +301,14 @@ class Lattice:
                                  density_only=self.density_only, gf_struct=r['gf_struct']))
             r['Sigma_iw_data'] = make_hermitian(gf_dlr_to_ir(Sigma[i][0], iaft))
             r['Sigma_infty'] = [np.asarray(s, dtype=complex) for s in Sigma[i][1]]
-            r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(Pi[i], iaft)]
+            # Pi_imp damped here, in chi (_damp_polarization), towards the previous damped one (Pi_DC at first);
+            # screen_type "rpa" screens with Pi_DC and keeps the solve's Pi_imp as a record
+            if self.screen_type == "rpa":
+                r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(Pi[i], iaft)]
+            else:
+                prev = r['Pi_iw_dc_data'][0] if self._prev is None else self._prev[i]['Pi_iw_data'][0]
+                pi = _damp_polarization(Pi[i], gf_dlr_from_ir(prev, iaft, self.mesh_b), U[i], l['V'], self.mixing)
+                r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(causal_projection(pi, f"Pi_imp {i} (damped)")[0], iaft)]
             r['density'] = float(np.trace(l['rho'][0] + l['rho'][1]).real)
             r['convergence'], G0, u_dd = self._convergence(i, l, Sigma[i], Pi[i], U[i], r)
             weiss.append((G0, u_dd))
@@ -374,16 +418,19 @@ class Lattice:
 
     def _damp(self):
         """x <- mixing x + (1 - mixing) x_previous for the impurity terms and the double counting; in
-        the first iteration (no previous) the impurity terms are mixed with the double counting."""
+        the first iteration (no previous) the impurity terms are mixed with the double counting. Pi_imp
+        is damped in embed, in chi (_damp_polarization)."""
         if self._prev is None:
             for r in self._results:
                 for imp, dc in _DAMPED_PAIRS:
-                    _mix(r[imp], r[dc], self.mixing)
+                    if imp != 'Pi_iw_data':
+                        _mix(r[imp], r[dc], self.mixing)
         else:
             for r, p in zip(self._results, self._prev):
                 for pair in _DAMPED_PAIRS:
                     for key in pair:
-                        _mix(r[key], p[key], self.mixing)
+                        if key != 'Pi_iw_data':
+                            _mix(r[key], p[key], self.mixing)
         self._keep()
 
     def _keep(self):

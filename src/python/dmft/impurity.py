@@ -192,9 +192,9 @@ def self_energy(res):
 def polarization(res, U, V):
     r"""
     The impurity polarization of a ``solve_generic`` result, ``Pi_iw``: density-density, on U's mesh,
-    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``), projected
-    onto causal form (``bath_fit.causal_projection``). Raises where max eig(U' chi) >= 1, with
-    :math:`U'_{ab} = (V + U)_{aabb}`: the Dyson equation of Pi crossed a pole, which no noise produces.
+    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``), as the
+    solve measured it. A solve whose U is not yet self-consistent can measure chi beyond the pole U' chi = 1, so
+    this Pi may be non-causal; ``Lattice.embed`` damps it in chi, checks the pole and projects the damped one.
 
     Parameters
     ----------
@@ -207,18 +207,7 @@ def polarization(res, U, V):
     -------
     Gf, target (n, n), on U's mesh
     """
-    nb = V.shape[0]
-    a = np.arange(nb)
-
-    def u_prime(k):
-        return (V + U.data[k])[a[:, None], a[:, None], a[None, :], a[None, :]].real
-
-    P = res.Pi_iw
-    eig = max(np.linalg.eigvals(u_prime(k) @ np.linalg.solve(P.data[k] @ u_prime(k) - np.eye(nb), P.data[k])).real.max()
-              for k in range(len(P.data)))
-    if eig >= 1.0 - 2e-5:
-        raise RuntimeError(f"polarization: max eig(U' chi) = {eig:.6f} >= 1, the Dyson equation of Pi_imp crossed a pole")
-    return causal_projection(P, "Pi_imp")[0]
+    return res.Pi_iw
 
 
 def _total_density(S):
