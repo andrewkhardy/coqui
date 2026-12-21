@@ -223,8 +223,13 @@ def causal_projection(A, name):
         return A, before
     fit = on_master(causal_fit, A)
     after = causality_violation(fit)
+    # beyond w_max only the high-frequency moments the data leave free (a QMC Sigma's 1/iw^2 one with a retarded
+    # vertex) fix the nodes: their change is logged apart from that of the nodes the spectrum lives on
+    change = np.abs(fit.data - A.data).reshape(len(fit.data), -1).max(axis=1) / np.abs(A.data).max()
+    inside = np.abs(np.array([complex(x) for x in A.mesh]).imag) <= A.mesh.w_max
     app_log(1, f"Causal projection: {name} violation {before:.2e} -> {after:.2e}, "
-               f"max |change| / max |A| {float(np.abs(fit.data - A.data).max() / np.abs(A.data).max()):.2e}\n")
+               f"max |change| / max |A| {float(change[inside].max(initial=0.0)):.2e} for |w| <= w_max, "
+               f"{float(change[~inside].max(initial=0.0)):.2e} beyond\n")
     if after > CAUSAL_TOL:
         raise RuntimeError(f"causal_projection: {name} is still not causal after the causal projection "
                            f"(violation {after:.2e} > {CAUSAL_TOL:.0e})")
