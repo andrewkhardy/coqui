@@ -1806,6 +1806,11 @@ auto thc::get_ZquG_Cquv_fft_shared_memory(nda::MemoryArrayOfRank<1> auto const& 
             4.0*(nkpts-nkpts_trev_pairs)*wfc_grid->size()  +  // Tkug_G, Tkug_u
             (2.0*nkpts-nkpts_trev_pairs)*rho_g.nnr()          // Tkur_a, TRur_a
           ) * sizeof(ComplexType) / (1024.0 * 1024.0 * 1024.0); 
+    // the final redistribute_in_place holds Z_qug and C_quv in both layouts, plus one round's buffers per core
+    double mem_redistribute = ( 2.0*nqpts_ibz*nIpts*(rho_g.size()+nIpts)/nnodes +
+                                2.0*ncores*math::nda::redistribute_buffer_size
+                              ) * sizeof(ComplexType) / (1024.0 * 1024.0 * 1024.0);
+    mem = std::max(mem, mem_redistribute);
     app_log(1, " - Estimated minimum memory requirement for this step, \n     per (current type of) node: {} GB ", mem);
   }
 
@@ -2354,6 +2359,13 @@ auto thc::get_ZquG_Cquv_fft_shared_memory(nda::MemoryArrayOfRank<1> auto const& 
   swfc_to_rho_sym = math::shm::shared_array<nda::array_view<long,2>>(*mpi,{1,1});
   sTkur_1d = math::shm::shared_array<nda::array_view<ComplexType,1>>(*mpi,{1});
   sTRur_1d = math::shm::shared_array<nda::array_view<ComplexType,1>>(*mpi,{1});
+  sZRur_1d = math::shm::shared_array<nda::array_view<ComplexType,1>>(*mpi,{1});
+  sTkug_u = math::shm::shared_array<nda::array_view<ComplexType,3>>(*mpi,{1,1,1});
+  dTkug_g.reset();
+  sf_RQ = math::shm::shared_array<nda::array_view<ComplexType,2>>(*mpi,{1,1});
+  sf_kR = math::shm::shared_array<nda::array_view<ComplexType,2>>(*mpi,{1,1});
+  sf_phase_q = math::shm::shared_array<nda::array_view<ComplexType,2>>(*mpi,{1,1});
+  sf_phase_k = math::shm::shared_array<nda::array_view<ComplexType,2>>(*mpi,{1,1});
   Timer.start("ALLOC");
   math::nda::redistribute_in_place(C_quv,pgrid,{block_size[0],block_size[1],block_size[1]});
   math::nda::redistribute_in_place(Z_qug,pgrid,block_size);

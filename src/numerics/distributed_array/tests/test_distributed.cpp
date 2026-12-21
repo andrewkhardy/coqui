@@ -507,4 +507,42 @@ TEST_CASE("redistribute_nda", "[math]")
   }
 }
 
+TEST_CASE("redistribute_nda_rounds", "[math]")
+{
+  // a small round size, so that every exchange below runs in several rounds over the first axis
+  auto world = boost::mpi3::environment::get_world_instance();
+  long size = world.size();
+  long buffer_size = redistribute_buffer_size;
+  redistribute_buffer_size = 100;
+
+  using larray = nda::array<double,3>;
+  auto check = [&](shape_t<3> gridA, shape_t<3> gridB, shape_t<3> gshape) {
+    auto A = make_distributed_array<larray>(world,gridA,gshape);
+    auto B = make_distributed_array<larray>(world,gridB,gshape);
+    auto value = [&](long i, long j, long k) { return double((i*gshape[1] + j)*gshape[2] + k); };
+    auto Aloc = A.local();
+    auto oA = A.origin();
+    for( int i=0; i<Aloc.shape(0); ++i )
+      for( int j=0; j<Aloc.shape(1); ++j )
+        for( int k=0; k<Aloc.shape(2); ++k )
+          Aloc(i,j,k) = value(oA[0]+i, oA[1]+j, oA[2]+k);
+
+    redistribute(A,B);
+
+    auto Bloc = B.local();
+    auto oB = B.origin();
+    for( int i=0; i<Bloc.shape(0); ++i )
+      for( int j=0; j<Bloc.shape(1); ++j )
+        for( int k=0; k<Bloc.shape(2); ++k )
+          REQUIRE( Bloc(i,j,k) == value(oB[0]+i, oB[1]+j, oB[2]+k) );
+  };
+
+  check({1,size,1}, {size,1,1}, {2*size+3, 3*size+5, 13});   // THC's Z(q,u,G): u-distributed to q-distributed
+  check({1,size,1}, {1,1,size}, {7, 3*size+5, 13*size+2});
+  check({size,1,1}, {1,size,1}, {3*size+2, 5*size+1, 11});   // first axis split in A
+  check({1,size,1}, {1,1,size}, {2, 3*size+5, 13*size+2});   // fewer first-axis slices than rounds
+
+  redistribute_buffer_size = buffer_size;
+}
+
 } // bdft_tests
