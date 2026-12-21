@@ -173,8 +173,8 @@ def causal_fit(A):
     try:
         from adapol import get_weight, obtain_orbitals, eval_with_pole
     except ImportError as e:
-        raise ImportError("the causal projection of GW+EDMFT requires adapol's PSD pole-weight fit (branch coqui of "
-                          "flatironinstitute/adapol, on 402b35f) and cvxpy") from e
+        raise ImportError("the causal projection of GW+EDMFT requires adapol's PSD pole-weight fit (adapol.pole_weights, "
+                          "branch pole-weights on adapol 0.2) and cvxpy") from e
     fermion = str(A.mesh.statistic) == "Fermion"
     statistics = "Fermion" if fermion else "Boson"
     z = np.array([complex(x) for x in A.mesh])
