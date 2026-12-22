@@ -318,7 +318,6 @@ class Lattice:
         self._save(problems)
         self._embed_lattice()
         self.iteration += 1
-        self._loc = None
         return self._weiss_inputs()
 
     def solve(self):
@@ -481,6 +480,7 @@ class Lattice:
         coqui.dmft_embed(self.mf, self._embed_params, projector_info=self.proj_info,
                          local_hf_potentials=self._embedded[1], local_sigma_dynamic=self._embedded[0])
         self.mpi.barrier()
+        self._loc = None
 
     def _embed_local(self):
         """The damped impurity terms and their double counting in the local space (embed_impurities)."""

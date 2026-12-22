@@ -118,7 +118,7 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     convergence record (diff_w included), the impurity problem (G_loc, G0, U, W_loc - V, V) beside it, and
     dmft/final_iter = 0; a second Lattice on the same checkpoint restarts
     at iteration 1, and one on a fresh copy seeded with it starts at iteration 0 from the first's
-    Sigma_imp - Sigma_DC and Pi_imp - Pi_DC, embedded."""
+    Sigma_imp - Sigma_DC and Pi_imp - Pi_DC, embedded, with G_loc and W_loc of the embedded lattice."""
     if downfold_inputs["basis"] != "dlr":
         pytest.skip("one basis is enough for the end-to-end check")
     pytest.importorskip("triqs_cthyb")
@@ -163,6 +163,12 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     seeded = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=fresh, dlr_wmax=5.0, dlr_eps=1e-10)
     seeded.start(seed=f"{out}/svo_dlr.mbpt.h5")
     assert seeded.iteration == 0
+    (Gloc, Wloc, _), = seeded.local()
+    seeded._loc = None
+    (G_embedded, W_embedded, _), = seeded.local()
+    assert np.allclose(Wloc.data, W_embedded.data, rtol=0, atol=1e-10)
+    for bl, g in Gloc:
+        assert np.allclose(g.data, G_embedded[bl].data, rtol=0, atol=1e-10)
     if mpi.root():
         r = seeded._results[0]
         with HDFArchive(f"{out}/svo_dlr.mbpt.h5", 'r') as ar:
