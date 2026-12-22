@@ -25,7 +25,8 @@ examples/python_interface/dmft/gw_edmft/gw_edmft.py, for any number of impuritie
 import numpy as np
 import triqs_modest as M
 
-from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density
+from coqui.dmft.impurity import (hybridization, bosonic_weiss, D0_iw, self_energy, polarization, match_density,
+                                 static_shift)
 from coqui.dmft.triqs_utils import make_density_density
 
 
@@ -43,7 +44,7 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
     (``triqs_modest.analyze_degenerate_blocks``), E_imp real where its imaginary part is below the mesh's eps (a real
     solver build takes no complex h_loc0), density-density h_int (``make_density_density``), the impurity density
     matched to G_loc's when ``solve_density`` is given (density solves at 1/20 of ``n_cycles``, each
-    search starting from the last one's mu and dN/dmu), and ``solve_generic(Delta, E_imp, h_int,
+    search starting from ``static_shift`` with the last one's dN/dmu), and ``solve_generic(Delta, E_imp, h_int,
     D0_iw, dlr=True, **solver_params)``, whose results (``Sigma_dynamic``, ``Sigma_HartreeFock``, ``Pi_iw``) are on
     the lattice's DLR meshes.
 
@@ -76,7 +77,8 @@ def run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_param
             h = make_density_density(["up", "down"], [g.target_shape[0] for bl, g in Gloc if bl.startswith("up")], V)
             D0 = D0_iw(U[i], Gloc)
             if solve_density is not None:
-                Eimp, mu_i, slope = match_density(solve_density, Delta, Eimp, h, D0, Gloc, mu0=mu[i][0],
+                Eimp, mu_i, slope = match_density(solve_density, Delta, Eimp, h, D0, Gloc,
+                                                  mu0=static_shift(Gloc, Sigma[i], V, U[i]),
                                                   dn_dmu=mu[i][1], **search)
                 mu[i] = (mu_i, slope)
             res = solve_generic(Delta, Eimp, h, D0, dlr=True, **solver_params)

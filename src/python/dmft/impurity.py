@@ -34,8 +34,8 @@ import triqs_modest as M
 
 from coqui import app_log
 from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
-                              dynamic_4idx_u_to_dd_basis)
-from coqui.dmft.triqs_utils import _outside_density_density
+                              dynamic_4idx_u_to_dd_basis, eval_hf_dc)
+from coqui.dmft.triqs_utils import _outside_density_density, arr_to_blk_arr, blk_arr_to_arr
 from coqui.dmft.bath_fit import causal_projection
 
 # G_loc's and G0's DLR zeroth moments must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
@@ -218,6 +218,28 @@ def _total_density(S):
     return float(sum(np.sum(d) for d in S.results.densities.values()))
 
 
+def static_shift(Gloc, Sigma, V, U):
+    r"""
+    Where ``match_density`` starts: the mean over the impurity's spin-orbitals of
+    :math:`\Sigma_{HF}[\rho_{loc}; V, V + \mathcal{U}(0)] - \Sigma^\infty`, the static self-energy the solve
+    will produce at its interaction less the (damped) one ``hybridization`` takes out of E_imp.
+
+    The mixing lags Sigma^infty behind a U that moves, and mu_imp mostly absorbs that lag: Sr2RuO4 cycles 1-6
+    (rusty 7754497) needed 1.11 ... 2.79 eV, and this predicted each within 0.11 eV; the last cycle's mu missed
+    by up to 1.7 eV. At self-consistency it is zero.
+
+    Gloc : BlockGf; Sigma : (BlockGf, list of ndarray), as ``hybridization``; V : ndarray (n, n, n, n);
+    U : Gf on the bosonic DLR mesh, target (n, n, n, n), the retarded part (``bosonic_weiss``). Returns Ha.
+    """
+    gf_struct = gf_struct_of(Gloc)
+    rho = make_gf_dlr(Gloc).density()
+    rho = blk_arr_to_arr([rho[bl] for bl, _ in gf_struct], gf_struct)
+    u0 = U.data[[p.index for p in U.mesh].index(0)]
+    hf = arr_to_blk_arr(eval_hf_dc(rho, V, V + u0), gf_struct)
+    gap = sum(np.trace(h - s).real for h, s in zip(hf, Sigma[1]))
+    return gap / sum(n for _, n in gf_struct)
+
+
 def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu0=0.0, dn_dmu=None,
                   **solver_params):
     r"""
@@ -228,9 +250,9 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     at the levels :math:`E_{imp} - \mu`, increasing in mu. The search starts at ``mu0``, grows a
     bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)` when ``dn_dmu``
     is known (the previous search's), else 0.1 Ha, then closes it by regula falsi with the Illinois
-    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Pass the
-    previous cycle's ``mu`` and ``dn_dmu`` back in: the first step then brackets, and the search usually
-    closes in three solves.
+    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Start at
+    ``static_shift`` and pass the previous search's ``dn_dmu`` back in: the first solve then usually
+    matches, and otherwise its step brackets.
 
     Parameters
     ----------
@@ -243,7 +265,7 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     tolerance : float
         Electrons. Default 0.1.
     mu0 : float
-        Where the search starts (Ha). Default 0: at self-consistency the impurity levels need no shift.
+        Where the search starts (Ha), ``static_shift``. Default 0: at self-consistency the levels need no shift.
     dn_dmu : float, optional
         dN/dmu of the previous search.
     **solver_params
