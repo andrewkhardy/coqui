@@ -38,6 +38,7 @@ The checkpoint and CoQuí's C++ stay on the IAFT grid of the GW checkpoint. What
 and takes back lives on one pair of DLR meshes (``mesh_f``, ``mesh_b``); it converts at that boundary.
 """
 import os
+import h5py
 import numpy as np
 from h5 import HDFArchive
 import triqs.utility.mpi as mpi
@@ -51,7 +52,7 @@ from coqui.dmft.weiss import (get_proj_info, chemistry_to_product_basis, product
                               eval_hf_dc, eval_gw_dc_t, solve_gw_dc, embed_impurities,
                               hubbard_kanamori_coulomb, make_hermitian)
 from coqui.dmft.triqs_utils import (dlr_meshes, gf_dlr_from_ir, gf_dlr_to_ir, gf_dlr_to_ir_phsym,
-                                    blk_arr_to_arr, arr_to_blk_arr)
+                                    blk_arr_to_arr, arr_to_blk_arr, ir_filter_matrix)
 from coqui.dmft.bath_fit import causal_guard, causal_projection
 from coqui.dmft.impurity import max_tau_norm, bosonic_weiss
 from coqui.dmft.io import print_title_box, save_impurities, update_impurity_results_from_chkpt
@@ -325,13 +326,38 @@ class Lattice:
         One GW iteration of the lattice with the impurity terms embedded: the GW self-energy of
         :math:`G = [G_0^{-1} - \Sigma_{GW} - (\Sigma_{imp} - \Sigma_{DC})]^{-1}`, screened with
         :math:`P = P_{GW} + \Pi_{imp} - \Pi_{DC}` (``screen_type``), damped by ``gw_mixing``.
+        The new Sigma_GW passes through the DLR of 10 eps beta wmax (``_filter_sigma``).
         """
         g_source, g_iter = self._latest_g()
         coqui.run_gw(dict(self._gw_params, greens_func_source=g_source, greens_func_iteration=g_iter),
                      h_int=self.thc, projector_info=self.proj_info,
                      local_polarizabilities=None if self._embedded is None else self._embedded[2])
         self.mpi.barrier()
+        self._filter_sigma()
         self._loc = None
+
+    def _filter_sigma(self):
+        """
+        Sigma_GW of the last GW iteration, through the DLR of 10 eps beta wmax (``ir_filter_matrix``), in the
+        checkpoint, before the next embedding builds G from it. The damped GW update amplifies the part of
+        Sigma beyond that accuracy, cancelling coefficients at the smallest DLR poles, ~4.5x per cycle on
+        Sr2RuO4 at eps 1e-11 whatever the impurity did (7749793, 7767913): G's norm was off by 3e-6 at cycle 5.
+        The filter changes Sigma by ~1e-4 of its size and keeps G's norm at ~1e-9.
+        """
+        if self.mpi.root():
+            P = ir_filter_matrix(self.iaft)
+            with h5py.File(self.coqui_h5, 'r+') as f:
+                it = int(f['scf/final_iter'][()])
+                sigma = f[f'scf/iter{it}/Sigma_tskij']       # (t, s, k, i, j, re/im)
+                change = 0.0
+                for k in range(sigma.shape[2]):
+                    s = sigma[:, :, k]
+                    s_f = np.tensordot(P, s, axes=(1, 0))
+                    change = max(change, float(np.abs(s_f - s).max()))
+                    sigma[:, :, k] = s_f
+            app_log(1, f"Sigma_GW (scf/iter{it}) through the DLR of eps {10 * self.iaft.eps * self.iaft.lmbda:.0e}: "
+                       f"max |change| {change:.1e} Ha\n")
+        self.mpi.barrier()
 
     # ------------------------------------------------------------------ internals
 

@@ -174,8 +174,7 @@ def gf_dlr_from_ir(a_ir, iaft, mesh):
     (particle-hole symmetric, as CoQuí keeps W and Pi).
     """
     fermion = mesh.statistic == 'Fermion'
-    tm = MeshDLRImTime(beta=mesh.beta, statistic=mesh.statistic, w_max=mesh.w_max,
-                       eps=10 * iaft.eps * iaft.lmbda, symmetrize=True)
+    tm = _coarse_imtime(iaft, mesh.beta, mesh.statistic, mesh.w_max)
     tau = np.array([float(t.value) for t in tm])
     g_t = Gf(mesh=tm, target_shape=a_ir.shape[1:])
     g_t.data[:] = (iaft.tau_interpolate(iaft.w_to_tau(a_ir, 'f'), tau, 'f') if fermion else
@@ -184,6 +183,27 @@ def gf_dlr_from_ir(a_ir, iaft, mesh):
     g.data[:] = eval_on_points(make_gf_dlr(g_t), 2 * np.array([w.index for w in mesh]) + fermion,
                                mesh.statistic, mesh.beta)
     return g
+
+
+def _coarse_imtime(iaft, beta, statistic, w_max):
+    """The tau nodes of the DLR of 10 eps beta wmax: the accuracy a GW checkpoint holds G, Sigma and W to."""
+    return MeshDLRImTime(beta=beta, statistic=statistic, w_max=w_max, eps=10 * iaft.eps * iaft.lmbda,
+                         symmetrize=True)
+
+
+def ir_filter_matrix(iaft):
+    """
+    The real (nt_f, nt_f) matrix that passes a fermionic array on the IAFT tau nodes through the DLR of
+    10 eps beta wmax at the IAFT's own wmax, as ``gf_dlr_from_ir`` does: exact evaluation at that DLR's
+    tau nodes, a square solve, exact evaluation back on the IAFT nodes. It removes what the IAFT basis
+    holds beyond the checkpoint's accuracy, the cancelling coefficients that a lattice GW loop amplifies.
+    """
+    tm = _coarse_imtime(iaft, iaft.beta, 'Fermion', iaft.wmax)
+    g = Gf(mesh=tm, target_shape=[iaft.nt_f])
+    g.data[:] = iaft.tau_interpolate(np.eye(iaft.nt_f, dtype=complex),
+                                     np.array([float(t.value) for t in tm]), 'f')
+    coef = make_gf_dlr(g)
+    return np.array([coef(float(t)) for t in iaft.tau_mesh('f')]).real
 
 
 def eval_on_points(g, n, stat, beta):

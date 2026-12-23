@@ -361,3 +361,21 @@ def test_eval_on_points():
     vals = eval_on_points(G["up_0"], n_pts, "Fermion", BETA)
     for v, k in zip(vals, n_pts):
         assert np.allclose(np.diag(v), 1.0 / (1j * k * np.pi / BETA - np.array([0.3, -0.2])), atol=1e-8)
+
+
+def test_ir_filter_matrix():
+    """The lattice Sigma filter: real, a projection, exact to its eps on poles inside wmax, and it removes what
+    only the finer IAFT basis holds."""
+    from coqui.utils.imag_axes_ft import IAFT
+    from coqui.dmft.triqs_utils import ir_filter_matrix
+    iaft = IAFT(beta=100.0, wmax=10.0, eps=1e-11, basis="dlr", verbose=False)
+    P = ir_filter_matrix(iaft)
+    tau, beta = iaft.tau_mesh('f'), iaft.beta
+    assert np.isrealobj(P) and P.shape == (iaft.nt_f, iaft.nt_f)
+    assert np.abs(P @ P - P).max() < 1e-8
+    w = np.array([-8.0, -0.3, 0.0, 0.05, 2.0, 9.5])
+    g = (-np.exp(-np.outer(tau, w) * (w > 0) + np.outer(beta - tau, w) * (w <= 0))
+         / (1 + np.exp(-beta * np.abs(w)))).mean(axis=1)
+    assert np.abs(P @ g - g).max() < 10 * 10 * iaft.eps * iaft.lmbda
+    r = np.random.default_rng(1).normal(size=iaft.nt_f)
+    assert np.abs(P @ (r - P @ r)).max() < 1e-8 * np.abs(r).max()
