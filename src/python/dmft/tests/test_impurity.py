@@ -154,6 +154,23 @@ def test_match_density_warm_start():
     assert f.calls == 1 and s == 2.5
 
 
+def test_match_density_secant_step():
+    """The solve that ends the search is only within the tolerance; the mu returned is at N_loc, by the secant step
+    (N linear here), with no solve more, whether the first solve matched or a bracket closed."""
+    G = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+    for _, g in G:
+        for k, w in enumerate(MESH_F):
+            g.data[k] = 1 / (complex(w) - 0.3) * np.eye(1)
+    exact = (sum(np.trace(r).real for r in make_gf_dlr(G).density().values()) - 2) / 3
+    E = [np.zeros((1, 1)), np.zeros((1, 1))]
+    for mu0, slope, calls in ((exact + 0.008, 3.0, 1), (exact + 0.018, 3.0, 2), (exact - 0.018, 3.0, 2)):
+        f = _Density()
+        levels, mu, _ = match_density(f, None, E, None, None, G, tolerance=0.03, mu0=mu0, dn_dmu=slope)
+        assert f.calls == calls and np.isclose(mu, exact, atol=1e-12) and np.isclose(levels[0][0, 0], -mu)
+    f = _Density()                                               # no slope yet: the solve's own mu
+    assert match_density(f, None, E, None, None, G, tolerance=0.03, mu0=exact + 0.008)[1] == exact + 0.008
+
+
 def kanamori_tensor(n_orb, U, Up, J):
     """The product-basis tensor of the Kanamori parameters: V_aaaa = U, V_aabb = U', V_abba = V_abab = J."""
     V = np.zeros((n_orb,) * 4)

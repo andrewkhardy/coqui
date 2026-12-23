@@ -244,14 +244,14 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
                   **solver_params):
     r"""
     The impurity chemical potential whose impurity density matches
-    :math:`N_{loc} = \mathrm{Tr}\, G_{loc}(\tau = \beta^-)` within ``tolerance``.
+    :math:`N_{loc} = \mathrm{Tr}\, G_{loc}(\tau = \beta^-)`.
 
     N(mu) is one density-only solve (``solve_density`` of the solver with ``solver_params``, silent)
     at the levels :math:`E_{imp} - \mu`, increasing in mu. The search starts at ``mu0``, grows a
     bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)` when ``dn_dmu``
     is known (the previous search's), else 0.1 Ha, then closes it by regula falsi with the Illinois
-    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Start at
-    ``static_shift`` and pass the previous search's ``dn_dmu`` back in: the first solve then usually
+    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Once a solve is within
+    ``tolerance``, mu takes the secant step to N_loc without another solve. Start at ``static_shift`` and pass the previous search's ``dn_dmu`` back in: the first solve then usually
     matches, and otherwise its step brackets.
 
     Parameters
@@ -263,7 +263,7 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     Gloc : BlockGf
         Its density is the target.
     tolerance : float
-        Electrons. Default 0.1.
+        Electrons, of the last solve; the secant step then removes what is left of it. Default 0.1.
     mu0 : float
         Where the search starts (Ha), ``static_shift``. Default 0: at self-consistency the levels need no shift.
     dn_dmu : float, optional
@@ -296,7 +296,8 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
 
     a, fa = mu0, f(mu0)
     if abs(fa) < tolerance:
-        return levels(a), a, dn_dmu
+        mu = a - fa / dn_dmu if dn_dmu else a
+        return levels(mu), mu, dn_dmu
     direction = -np.sign(fa)
     step = 1.5 * abs(fa) / dn_dmu if dn_dmu else 0.1
     b, fb = a + direction * step, f(a + direction * step)
@@ -304,17 +305,19 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
         step *= 2
         a, fa = b, fb
         b, fb = a + direction * step, f(a + direction * step)
-    slope = (fb - fa) / (b - a)
+    slope, last = (fb - fa) / (b - a), abs(b - a)
     while abs(fb) >= tolerance:
         c_ = (a * fb - b * fa) / (fb - fa)
         fc = f(c_)
-        slope = (fc - fb) / (c_ - b)
+        slope, last = (fc - fb) / (c_ - b), abs(c_ - b)
         if np.sign(fc) == np.sign(fb):
             fa /= 2
         else:
             a, fa = b, fb
         b, fb = c_, fc
-    return levels(b), b, abs(slope)
+    # N(mu) increases: a secant that falls, or that reaches past the last step, is noise
+    mu = b - fb / slope if slope > 0 and abs(fb) <= slope * last else b
+    return levels(mu), mu, abs(slope)
 
 
 def max_tau_norm(A):
