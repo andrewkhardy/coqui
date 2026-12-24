@@ -30,9 +30,11 @@
 #include "IO/app_loggers.h"
 
 #include "nda/nda.hpp"
+#include "nda/linalg.hpp"
 #include "utilities/test_common.hpp"
 #include "utilities/Timer.hpp"
 #include "utilities/interpolation_utils.hpp"
+#include "utilities/madelung_utils.hpp"
 
 namespace bdft_tests
 {
@@ -58,6 +60,21 @@ TEST_CASE("interpolation", "[utilities]")
     nda::array<long,1> mesh = {4,4,4};
     auto ws = utils::WS_rgrid(recv,mesh);
   }
+}
+
+TEST_CASE("madelung", "[utilities]")
+{
+  // -2 * madelung of a cubic and of a thin body-centered cell (La5Ni4O10, bohr) against an Ewald sum converged in alpha
+  auto xi = [](nda::array<double,2> const& latt, long nk, long nfft) {
+    nda::array<double,2> recv = 2*M_PI * nda::transpose(nda::inverse(nda::matrix<double>(latt)));
+    nda::array<int,1> kp = {int(nk),int(nk),int(nk)}, fft = {int(nfft),int(nfft),int(nfft)};
+    return -2 * utils::madelung(latt, recv, kp, fft, 1e-10);
+  };
+  nda::array<double,2> cubic = {{1.0,0.0,0.0},{0.0,1.0,0.0},{0.0,0.0,1.0}};
+  VALUE_EQUAL(xi(cubic, 2, 24), 2.8372974794806 / 2, 1e-8);
+  double a = 1.9804 / 0.529177210903, c = 16.376 / 0.529177210903;
+  nda::array<double,2> bct = {{a,-a,c},{a,a,c},{-a,-a,c}};
+  VALUE_EQUAL(xi(bct, 2, 60), 3 * -0.0095613985421526, 1e-8);
 }
 
 

@@ -34,26 +34,26 @@ namespace utils
  */
 
 auto estimate_ewald_params(int ndim, 
-                           [[maybe_unused]] nda::ArrayOfRank<2> auto const& lattv, 
-                           nda::ArrayOfRank<2> auto const& recv, 
+                           nda::ArrayOfRank<2> auto const& lattv, 
+                           [[maybe_unused]] nda::ArrayOfRank<2> auto const& recv, 
                            nda::ArrayOfRank<1> auto const& fft_mesh, 
                            double prec=1e-8)
   -> std::tuple<double, double> {
   double alpha = 0.0, r_cut = 0.0;
+  // distance from G = 0 to the faces of the FFT box normal to lattv(d); fft_mesh(d)/2 * |recv(d)| exceeds it in a skewed cell
+  auto face = [&](long d) {
+    auto a = lattv(d,nda::range::all);
+    return fft_mesh(d)/2 * 2*M_PI / std::sqrt(nda::blas::dot(a, a));
+  };
   if( ndim == 2 ) { 
-    double Gmax = std::min( fft_mesh(0)/2 * std::sqrt(recv(0,0)*recv(0,0) + recv(0,1)*recv(0,1)),
-                            fft_mesh(1)/2 * std::sqrt(recv(1,0)*recv(1,0) + recv(1,1)*recv(1,1)) ); 
+    double Gmax = std::min( face(0), face(1) );
     // this is approximate right now, using the fact that exp(-x*x) > erfc(x)
     double log_prec = std::log(prec / (4*M_PI*std::pow(Gmax+1e-100, 2)) );
     //double log_prec = std::log(prec * std::pow(Gmax+1e-100, 2) / (4*M_PI) );
     alpha = std::sqrt( -std::pow(Gmax, 2) / (4*log_prec) ) + 1e-100;
     r_cut = std::sqrt( -std::log(prec) / (alpha*alpha) );
   } else if( ndim == 3 ) {
-    double Gmax = fft_mesh(0)/2 * std::sqrt(recv(0,0)*recv(0,0) + recv(0,1)*recv(0,1) + recv(0,2)*recv(0,2));
-    for (long d = 1; d < 3; ++d) {
-      double Gmax_tmp = fft_mesh(d)/2 * std::sqrt(recv(d,0)*recv(d,0) + recv(d,1)*recv(d,1) + recv(d,2)*recv(d,2));
-      Gmax = std::min(Gmax, Gmax_tmp);
-    }
+    double Gmax = std::min({ face(0), face(1), face(2) });
     double log_prec = std::log(prec / (4*M_PI*std::pow(Gmax+1e-100, 2)) );
     //double log_prec = std::log(prec * std::pow(Gmax+1e-100, 2) / (4*M_PI) );
     alpha = std::sqrt( -std::pow(Gmax, 2) / (4*log_prec) ) + 1e-100;
