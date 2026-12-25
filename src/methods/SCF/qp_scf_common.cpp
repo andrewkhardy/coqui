@@ -773,7 +773,9 @@ double solve_iterative(utils::mpi_context_t<comm_t> &context, iter_scf::iter_scf
     context.comm.barrier();
   } else {
     iter_solver.metadata_log();
-    if (context.node_comm.root()) {
+    // DIIS keeps its subspace on the global root only; damping runs on the root of every node
+    bool diis = (iter_solver.iter_alg() == iter_scf::DIIS);
+    if (diis ? context.comm.root() : context.node_comm.root()) {
       std::string filename = h5_prefix + ".mbpt.h5";
       h5::file file(filename, 'r');
       h5::group grp(file);
@@ -782,7 +784,12 @@ double solve_iterative(utils::mpi_context_t<comm_t> &context, iter_scf::iter_scf
         conv = iter_solver.solve(sHeff_skij.local(), "Heff_skij", scf_grp, it);
       }
     }
-    context.node_comm.broadcast_n(&conv, 1, 0);
+    if (diis) {
+      context.comm.broadcast_n(&conv, 1, 0);
+      sHeff_skij.broadcast_to_nodes(0); // the global root is on node 0
+    } else {
+      context.node_comm.broadcast_n(&conv, 1, 0);
+    }
   }
   context.comm.barrier();
   return conv;
