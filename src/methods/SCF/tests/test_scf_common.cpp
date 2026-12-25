@@ -132,7 +132,7 @@ namespace bdft_tests {
   }
 
   TEST_CASE("qp_iterative_solver_diis_vs_damping", "[methods_scf]") {
-    auto& mpi_context = utils::make_unit_test_mpi_context();
+    auto mpi_context = utils::make_unit_test_mpi_context();
     solvers::hf_t hf;
 
     auto check_qphf_diis_vs_damping = [&](const std::string &mf_key,
@@ -180,6 +180,17 @@ namespace bdft_tests {
       // Orthogonal-basis regression.
       check_qphf_diis_vs_damping("qe_lih222", 12, 1e-12,
                                  -4.284215374096246, 1e-6, "vector_diff", "lih222");
+    }
+
+    SECTION("qe_lih222_two_nodes") {
+      // The ranks split into two "nodes", as in a multi-node run (needs at least 2 ranks).
+      auto& world = mpi_context->comm;
+      auto node_comm = world.split(world.rank() % 2, world.rank()).split_shared();
+      auto internode_comm = world.split(node_comm.rank(), world.rank());
+      mpi_context = std::make_shared<utils::mpi_context_t<mpi3::communicator>>(
+          mpi3::communicator(world), std::move(node_comm), std::move(internode_comm));
+      check_qphf_diis_vs_damping("qe_lih222", 12, 1e-12,
+                                 -4.284215374096246, 1e-6, "vector_diff", "lih222_two_nodes");
     }
 
     SECTION("pyscf_si222") {
