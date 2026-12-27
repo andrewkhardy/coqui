@@ -39,12 +39,10 @@ protected:
 
   bool com_initialized = false;
 
-  Array_4D Dm_incoming;
   Array_4D S_overlap;
   std::string mbpt_output;
   std::string residual_type = "commutator";
   long residual_iter = -1;
-  long previous_heff_vec_idx = -1;
 
 public:
   qp_com_diis_residual() = default;
@@ -66,32 +64,14 @@ public:
     residual_iter = iter_;
   }
 
-  void set_previous_heff_vec_idx(long idx_) {
-    previous_heff_vec_idx = idx_;
-  }
-
-  void upload_dm() {
+  // Dataset of the iteration whose Heff and Dm gave the current Heff
+  Array_4D read_input(std::string dataset) {
     utils::check(residual_iter >= 0, "qp_com_diis_residual: residual iteration must be non-negative.");
-    std::string filename = mbpt_output + ".mbpt.h5";
-    h5::file file(filename, 'r');
-    h5::group grp(file);
-    utils::check(grp.has_subgroup("scf"),
-                 "qp_com_diis_residual::upload_dm: Simulation HDF5 file does not have an scf group");
-    auto scf_grp = grp.open_group("scf");
-    std::string iter_grp_name = "iter" + std::to_string(residual_iter);
-    utils::check(scf_grp.has_subgroup(iter_grp_name),
-                 "qp_com_diis_residual::upload_dm: {} does not exist in {}",
-                 "scf/" + iter_grp_name, filename);
-    auto iter_grp = scf_grp.open_group(iter_grp_name);
-    nda::h5_read(iter_grp, "Dm_skij", Dm_incoming);
-  }
-
-  auto upload_previous_heff() {
-    utils::check(previous_heff_vec_idx >= 0,
-                 "qp_com_diis_residual::upload_previous_heff: previous Heff vector index must be non-negative.");
-    Heff h_prev;
-    h_prev.read_from_file("diis_heff_vectors.h5", static_cast<size_t>(previous_heff_vec_idx));
-    return h_prev.get_heff();
+    h5::file file(mbpt_output + ".mbpt.h5", 'r');
+    auto iter_grp = h5::group(file).open_group("scf/iter" + std::to_string(residual_iter));
+    Array_4D A;
+    nda::h5_read(iter_grp, dataset, A);
+    return A;
   }
 
   bool get_diis_residual(Heff& res) override {
@@ -103,11 +83,11 @@ public:
                  "qp_com_diis_residual::get_diis_residual: Heff must be square matrices");
 
     if (residual_type == "vector_diff") {
-      auto H_prev = upload_previous_heff();
-      auto [h_ns, h_nk, h_nao, h_nao2] = H_prev.shape();
-      utils::check(ns == h_ns and nk == h_nk and nao == h_nao and nao2 == h_nao2,
-                   "qp_com_diis_residual::get_diis_residual: current and previous Heff shapes do not match");
-      res.set_heff(nda::make_regular(H - H_prev));
+      // output minus input: zero only at self-consistency
+      auto H_in = read_input("Heff_skij");
+      utils::check(H.shape() == H_in.shape(),
+                   "qp_com_diis_residual::get_diis_residual: output and input Heff shapes do not match");
+      res.set_heff(nda::make_regular(H - H_in));
       return true;
     }
 
@@ -115,7 +95,7 @@ public:
                  "qp_com_diis_residual::get_diis_residual: unknown residual_type = {}. Supported types are \"commutator\" and \"vector_diff\"",
                  residual_type);
 
-    upload_dm();
+    auto Dm_incoming = read_input("Dm_skij");
 
     auto [d_ns, d_nk, d_nao, d_nao2] = Dm_incoming.shape();
     utils::check(ns == d_ns and nk == d_nk and nao == d_nao and nao2 == d_nao2,

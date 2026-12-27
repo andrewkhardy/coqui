@@ -234,6 +234,10 @@ auto get_mf_MOs(utils::mpi_context_t<mpi3::communicator> &context, mf::MF &mf, h
 void update_MOs(sArray_t<Array_view_4D_t> &sMO_skij, sArray_t<Array_view_3D_t> &sE_ski,
                 const sArray_t<Array_view_4D_t> &sF_skij, const sArray_t<Array_view_4D_t> &sS_skij);
 
+/// E_ska = diag(C^dagger F C), for an F that is diagonal in the fixed orbitals C (evGW)
+void update_QP_energies(sArray_t<Array_view_3D_t> &sE_ska, const sArray_t<Array_view_4D_t> &sF_skij,
+                        const sArray_t<Array_view_4D_t> &sMO_skia);
+
 void update_Dm(sArray_t<Array_view_4D_t> &sDm_skij,
                const sArray_t<Array_view_4D_t> &sMO_skij, const sArray_t<Array_view_3D_t> &sE_ski,
                const double mu, const double beta);

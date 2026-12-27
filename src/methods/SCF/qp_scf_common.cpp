@@ -75,6 +75,22 @@ void update_MOs(sArray_t<Array_view_4D_t> &sMO_skij, sArray_t<Array_view_3D_t> &
   sE_ski.win().fence();
 }
 
+void update_QP_energies(sArray_t<Array_view_3D_t> &sE_ska, const sArray_t<Array_view_4D_t> &sF_skij,
+                        const sArray_t<Array_view_4D_t> &sMO_skia) {
+  auto [ns, nkpts, nbnd, nbnd2] = sF_skij.shape();
+  nda::array<ComplexType, 2> FC(nbnd, nbnd);
+  sE_ska.win().fence();
+  for (long sk = sF_skij.node_comm()->rank(); sk < ns*nkpts; sk+=sF_skij.node_comm()->size()) {
+    long is = sk / nkpts;
+    long ik = sk % nkpts;
+    auto C = sMO_skia.local()(is, ik, nda::ellipsis{});
+    nda::blas::gemm(sF_skij.local()(is, ik, nda::ellipsis{}), C, FC);
+    for (long a = 0; a < nbnd; ++a)
+      sE_ska.local()(is, ik, a) = nda::blas::dotc(C(nda::range::all, a), FC(nda::range::all, a)).real();
+  }
+  sE_ska.win().fence();
+}
+
 void update_Dm(sArray_t<Array_view_4D_t> &sDm_skij,
                const sArray_t<Array_view_4D_t> &sMO_skij, const sArray_t<Array_view_3D_t> &sE_ski,
                const double mu, const double beta) {
