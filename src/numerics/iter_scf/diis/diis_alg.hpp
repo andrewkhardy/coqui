@@ -58,7 +58,7 @@ namespace iter_scf {
  *  \f[ B c = 1 \f]
  *  And then the coefficients are normalized such that the constraint is satisfied. 
  *  In the case of a bad condition number of B (pathological linear dependency between vectors), 
- *  The linear system is solved through pseudoinverse (however, this regime is not tested well).
+ *  its eigenvalues below 1e-12 of the largest are raised to that value.
  *
  * **/
 
@@ -384,7 +384,7 @@ private:
         auto [eig, evecs] = nda::linalg::eigenelements(B);
         auto evecs_tr = nda::make_regular(nda::transpose(evecs));
 
-        nda::matrix<double> Binv(B.shape()[0], B.shape()[1]); // Inverse or pseudoinverse
+        nda::matrix<double> Binv(B.shape()[0], B.shape()[1]); // Inverse, regularized
         nda::matrix<double> eig_inv(B.shape()[0], B.shape()[1]);
         nda::matrix<double> I(B.shape()[0], B.shape()[1]);
         Binv() = 0;
@@ -398,10 +398,9 @@ private:
 
         app_log(2, diis_str + "Condition number of B: {}", cond);
 
+        // Raised to the threshold, not dropped: the smallest eigenvalues belong to the best-converged residuals
         for (auto i : nda::range(0, eig.size())) { 
-            if(eig(i)*cond > eig_thresh) {
-                eig_inv(i,i) = 1.0/(eig(i)); 
-            }
+            eig_inv(i,i) = 1.0/std::max(eig(i), eig_thresh*eig_max);
         }
 
         nda::blas::gemm(evecs, eig_inv, I);

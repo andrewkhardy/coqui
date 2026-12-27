@@ -26,3 +26,6 @@ target_link_libraries(test_${TEST_ID} PRIVATE catch_main utils numerics)
 
 add_unit_test(test_${TEST_ID} "${PROJECT_UNIT_TEST_DIR}/test_${TEST_ID}")
 
+add_executable(test_diis test_diis.cpp)
+target_link_libraries(test_diis PRIVATE catch_main utils numerics)
+add_unit_test(test_diis "${PROJECT_UNIT_TEST_DIR}/test_diis")
