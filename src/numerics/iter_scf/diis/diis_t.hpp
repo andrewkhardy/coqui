@@ -165,7 +165,6 @@ namespace iter_scf {
         h_alg.grow_xvsp_only = (heff_x_vsp.size() <= 1);
         h_alg.extrap = false;
         qp_com_residual.set_iteration(iter-1);
-        qp_com_residual.set_previous_heff_vec_idx(static_cast<long>(heff_x_vsp.size()) - 1);
         utils::check(h_alg.next_step(Heff(nda::make_regular(H))) == 0,
                "DIIS(QP): Unexpected extrapolation while DIIS algorithm is only growing the subspace");
         app_log(4, "DIIS(QP): DIIS vector space size: {}", heff_x_vsp.size());
@@ -177,7 +176,6 @@ namespace iter_scf {
         h_alg.extrap = true;
         h_alg.grow_xvsp_only = false;
         qp_com_residual.set_iteration(iter-1);
-        qp_com_residual.set_previous_heff_vec_idx(static_cast<long>(heff_x_vsp.size()) - 1);
         int is_extrapolated = h_alg.next_step(Heff(nda::make_regular(H)));
         if (is_extrapolated != 0) {
           auto Hdiff = nda::make_regular(H - h_alg.get_extrapolated_state().get_heff());

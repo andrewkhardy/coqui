@@ -444,7 +444,10 @@ double qp_scf_loop(
     Timer.stop("ITERATIVE");
 
     Timer.start("CANONICALIZATION");
-    if (qp_params.qp_scf_mode != "evscf") {
+    if (qp_params.qp_scf_mode == "evscf") {
+      // E_ska of the Heff that solve_iterative mixed; MO_skia is fixed
+      update_QP_energies(sE_ska, sHeff_skij, sMO_skia);
+    } else {
       // update MO_skia and E_ska
       update_MOs(sMO_skia, sE_ska, sHeff_skij, sS_skij);
     }

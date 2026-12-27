@@ -247,6 +247,58 @@ namespace bdft_tests {
 
 
 
+  TEST_CASE("evgw_mixing", "[methods_scf]") {
+    // evGW iterates the mixed Heff: E_ska = diag(C^dagger Heff C) at every iteration, and
+    // damping and DIIS end at the same quasiparticle energies.
+    auto& mpi_context = utils::make_unit_test_mpi_context();
+    imag_axes_ft::IAFT ft(100.0, 7.0, imag_axes_ft::dlr_basis);
+    auto mf = std::make_shared<mf::MF>(mf::default_MF(mpi_context, "qe_lih222"));
+
+    auto run_evgw = [&](iter_scf::iter_scf_t &iter_sol, int niter, const std::string &output) {
+      solvers::hf_t hf;
+      solvers::gw_t gw(&ft, "ignore_g0", output);
+      solvers::scr_coulomb_t scr_eri(&ft, "rpa", "ignore_g0");
+      thc_reader_t thc(mf, make_thc_reader_ptree(mf->nbnd()*8, "", "incore", "", output,
+                                                 1e-8, mf->ecutrho(), 1, 512));
+      auto eri = mb_eri_t(thc, thc);
+      qp_context_t qp_params;
+      qp_params.qp_scf_mode = "evscf";
+      MBState mb_state(mpi_context, ft, output);
+      qp_scf_loop(mb_state, eri, ft, qp_params, solvers::mb_solver_t(&hf, &gw, &scr_eri),
+                  &iter_sol, niter, false, 1e-7);
+      mpi_context->comm.barrier();
+
+      nda::array<ComplexType, 3> E;
+      {
+        h5::file file(output + ".mbpt.h5", 'r');
+        auto scf_grp = h5::group(file).open_group("scf");
+        for (int it = 1; it <= niter and scf_grp.has_subgroup("iter" + std::to_string(it)); ++it) {
+          auto iter_grp = scf_grp.open_group("iter" + std::to_string(it));
+          nda::array<ComplexType, 4> H, C;
+          nda::h5_read(iter_grp, "Heff_skij", H);
+          nda::h5_read(iter_grp, "MO_skia", C);
+          nda::h5_read(iter_grp, "E_ska", E);
+          nda::array<ComplexType, 3> E_of_H(E.shape());
+          E_of_H() = 0.0;
+          nda::for_each(H.shape(), [&](auto s, auto k, auto i, auto j) {
+            for (long a = 0; a < E.extent(2); ++a) E_of_H(s, k, a) += std::conj(C(s, k, i, a)) * H(s, k, i, j) * C(s, k, j, a);
+          });
+          ARRAY_EQUAL(E, E_of_H, 1e-8);
+        }
+      }
+      mpi_context->comm.barrier();
+      if (mpi_context->comm.root()) std::remove((output + ".mbpt.h5").c_str());
+      mpi_context->comm.barrier();
+      return E;
+    };
+
+    iter_scf::iter_scf_t damp_sol(iter_scf::damp_t(0.6));
+    iter_scf::iter_scf_t diis_sol(iter_scf::diis_t(0.6, 5, 2, "vector_diff"));
+    auto E_damp = run_evgw(damp_sol, 25, "evgw_damping_test");
+    auto E_diis = run_evgw(diis_sol, 12, "evgw_diis_test");
+    ARRAY_EQUAL(E_damp, E_diis, 1e-5);
+  }
+
   TEST_CASE("lqsgw_lih222", "[methods_scf][lqp]") {
     auto& mpi_context = utils::make_unit_test_mpi_context();
     imag_axes_ft::IAFT ft(100.0, 7.0, imag_axes_ft::dlr_basis);
