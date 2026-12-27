@@ -24,6 +24,7 @@
 
 #include <utility>
 #include <tuple>
+#include <limits>
 #include "configuration.hpp"
 #include "utilities/check.hpp" 
 #include "nda/nda.hpp"
@@ -39,6 +40,9 @@
 
 namespace math::nda 
 {
+
+// elements per rank that redistribute_alltoallv sends in one round (tests lower it to exercise the rounds)
+inline long redistribute_buffer_size = 1l << 24;
 
 /*
  * Factories for distributed_array
@@ -780,86 +784,82 @@ void redistribute_alltoallv(Arr1_t& A, Arr2_t& B, get_value_t<Arr1_t> a = 1, get
   std::vector<boost::mpi3::request> stat_recv2;
   std::vector<size_t> stat_recv2_p;
 
-  // prepare subblock ranges from A
-  for( auto p : itertools::range(mpi_size) ) { 
-    ovlps_from_A[p] = true;
+  // The exchange runs in rounds over slices of the global first axis, so the send and receive
+  // buffers hold one slice (about redistribute_buffer_size elements per rank), not all of A and B.
+  long n0 = A.global_shape()[0];
+  long nround = (std::max(Aloc.size(), Bloc.size()) + redistribute_buffer_size - 1) / redistribute_buffer_size;
+  comm->all_reduce_in_place_n(&nround,1,boost::mpi3::max<>{});
+  nround = std::min(std::max(nround,1l), n0);
+
+  // sub-ranges of the local block (origin o, shape n) that overlap the block (origin j0, shape m),
+  // with the first axis clipped to [g0,g1)
+  auto overlap = [&](long const* o, long const* n, long const* j0, long const* m, long g0, long g1,
+                     std::vector<::nda::range>& sub) {
     for( auto r : itertools::range(rank) ) {
-      long i0 = local_blocks(0,r);
-      long i1 = i0+local_blocks(1,r);
-      long j0 = blocks(p,2,r);
-      long j1 = j0+blocks(p,3,r);
-      
-      if( j1 > i0 and j0 < i1 ) {
-        subblocks_from_A[p][r] = ::nda::range(std::max(0l,j0-i0), std::min(j1-i0,local_blocks(1,r)));
-      } else {
-        ovlps_from_A[p] = false;
-        break;
+      long lo = std::max(o[r], j0[r]), hi = std::min(o[r]+n[r], j0[r]+m[r]);
+      if(r == 0) { lo = std::max(lo,g0); hi = std::min(hi,g1); }
+      if(hi <= lo) return false;
+      sub[r] = ::nda::range(lo-o[r], hi-o[r]);
+    }
+    return true;
+  };
+
+  size_t count_A = 0, count_B = 0;
+  for( auto ir : itertools::range(nround) ) {
+    auto [g0,g1] = itertools::chunk_range(0,n0,nround,ir);
+
+    for( auto p : itertools::range(mpi_size) ) {
+      ovlps_from_A[p] = overlap(&local_blocks(0,0),&local_blocks(1,0),&blocks(p,2,0),&blocks(p,3,0),
+                                g0,g1,subblocks_from_A[p]);
+      ovlps_from_B[p] = overlap(&local_blocks(2,0),&local_blocks(3,0),&blocks(p,0,0),&blocks(p,1,0),
+                                g0,g1,subblocks_from_B[p]);
+    }
+
+    std::vector<int> A_counts(mpi_size);
+    std::vector<int> A_disp(mpi_size);
+    std::vector<int> B_counts(mpi_size);
+    std::vector<int> B_disp(mpi_size);
+    size_t sz_buf_A = 0, sz_buf_B = 0;
+    for( auto p : itertools::range(mpi_size) ) {
+      size_t na = (ovlps_from_A[p]) ? detail::get_sub_matrix<rank>(Aloc,subblocks_from_A[p]).size() : 0;
+      size_t nb = (ovlps_from_B[p]) ? detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]).size() : 0;
+      utils::check(sz_buf_A + na <= size_t(std::numeric_limits<int>::max()) and
+                   sz_buf_B + nb <= size_t(std::numeric_limits<int>::max()),
+                   "redistribute_alltoallv: a round's buffer exceeds the MPI int count.");
+      A_counts[p] = int(na);
+      B_counts[p] = int(nb);
+      A_disp[p] = int(sz_buf_A);
+      B_disp[p] = int(sz_buf_B);
+      sz_buf_A += na;
+      sz_buf_B += nb;
+    }
+
+    std::vector<value_t> buffer_A(sz_buf_A);
+    std::vector<value_t> buffer_B(sz_buf_B);
+
+    // copy intersections of A with all ranges into a buffer
+    for( auto p : itertools::range(mpi_size) ) {
+      if(ovlps_from_A[p]) {
+        auto A_ = make_regular(detail::get_sub_matrix<rank>(Aloc,subblocks_from_A[p]));
+        std::copy_n(A_.data(),A_.size(),buffer_A.data()+A_disp[p]);
       }
     }
-  }
 
-  // prepare subblock ranges from B
-  for( auto p : itertools::range(mpi_size) ) {
-    ovlps_from_B[p] = true;
-    for( auto r : itertools::range(rank) ) {
-      long i0 = local_blocks(2,r);
-      long i1 = i0+local_blocks(3,r);
-      long j0 = blocks(p,0,r);
-      long j1 = j0+blocks(p,1,r);
+    comm->all_to_all_v_n(buffer_A.data(), A_counts.data(), A_disp.data(),
+                         buffer_B.data(), B_counts.data(), B_disp.data());
 
-      if( j1 > i0 and j0 < i1 ) {
-        subblocks_from_B[p][r] = ::nda::range(std::max(0l,j0-i0), std::min(j1-i0,local_blocks(3,r)));
-      } else {
-        ovlps_from_B[p] = false;
-        break;
+    for( auto p : itertools::range(mpi_size) ) {
+      if(ovlps_from_B[p]) {
+        auto B_ = make_regular(detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]));
+        std::copy_n(buffer_B.data()+B_disp[p],B_.size(),B_.data());
+        detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]) = B_;
       }
     }
+    count_A += sz_buf_A;
+    count_B += sz_buf_B;
   }
-
-  // FIXME integer overflow when B_loc or A_loc is too large.
-  std::vector<int> A_counts(mpi_size);
-  std::vector<int> A_disp(mpi_size);
-  std::vector<int> B_counts(mpi_size);
-  std::vector<int> B_disp(mpi_size);
-  for( auto p : itertools::range(mpi_size) ) { 
-    A_counts[p] = (ovlps_from_A[p]) ? detail::get_sub_matrix<rank>(Aloc,subblocks_from_A[p]).size() : 0;
-    B_counts[p] = (ovlps_from_B[p]) ? detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]).size() : 0;
-    A_disp[p] = (p == 0) ? 0 : A_disp[p-1] + A_counts[p-1];
-    B_disp[p] = (p == 0) ? 0 : B_disp[p-1] + B_counts[p-1];
-  }
-
-
-  size_t sz_buf_A = std::accumulate(A_counts.begin(), A_counts.end(), 0, std::plus<>());
-  size_t sz_buf_B = std::accumulate(B_counts.begin(), B_counts.end(), 0, std::plus<>());
-
-  utils::check(sz_buf_A == Aloc.size(), "A Size mismatch.");
-  utils::check(sz_buf_B == Bloc.size(), "B Size mismatch.");
-
-  std::vector<value_t> buffer_A(sz_buf_A);
-  std::vector<value_t> buffer_B(sz_buf_B);
-
-  // copy inversections of A with all ranges into a buffer
-  size_t count_sz_check = 0;
-  for( auto p : itertools::range(mpi_size) ) { 
-    if(ovlps_from_A[p]) {
-      auto A_ = make_regular(detail::get_sub_matrix<rank>(Aloc,subblocks_from_A[p]));
-      std::copy_n(A_.data(),A_.size(),buffer_A.data()+A_disp[p]);
-      count_sz_check += A_.size();
-    }
-  }
-  utils::check(count_sz_check == Aloc.size(), "A Size mismatch.");
-
-  comm->all_to_all_v_n(buffer_A.data(), A_counts.data(), A_disp.data(), 
-                       buffer_B.data(), B_counts.data(), B_disp.data());
-
-
-  for( auto p : itertools::range(mpi_size) ) { 
-    if(ovlps_from_B[p]) {
-      auto B_ = make_regular(detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]));
-      std::copy_n(buffer_B.data()+B_disp[p],B_.size(),B_.data());
-      detail::get_sub_matrix<rank>(Bloc,subblocks_from_B[p]) = B_;
-    }
-  }
+  utils::check(count_A == size_t(Aloc.size()), "A Size mismatch.");
+  utils::check(count_B == size_t(Bloc.size()), "B Size mismatch.");
 }
 
 template<DistributedArray Arr1_t, DistributedArray Arr2_t, int Alg = 3> 

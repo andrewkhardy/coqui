@@ -34,11 +34,11 @@ import triqs_modest as M
 
 from coqui import app_log
 from coqui.dmft.weiss import (compute_weiss_boson_w, density_density_to_product_basis,
-                              dynamic_4idx_u_to_dd_basis)
-from coqui.dmft.triqs_utils import _outside_density_density
+                              dynamic_4idx_u_to_dd_basis, eval_hf_dc)
+from coqui.dmft.triqs_utils import _outside_density_density, arr_to_blk_arr, blk_arr_to_arr
 from coqui.dmft.bath_fit import causal_projection
 
-# G0's DLR zeroth moment must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
+# G_loc's and G0's DLR zeroth moments must be the identity to this accuracy: the DLR (dlr_wmax, dlr_eps)
 # represents G0, so its first moment, the impurity levels, is exact
 M0_TOL = 1e-6
 
@@ -61,6 +61,10 @@ def hybridization(Gloc, Sigma):
     G0(iw) = sum_l g_l / (iw - w_l), so m0 = sum_l g_l (checked to be 1) and m1 = sum_l w_l g_l,
     hermitized. Delta then decays as 1/iw. Delta is ``triqs_modest.hybridization``.
 
+    The lattice G_loc keeps m0 = 1 only to ~eps beta wmax (checked to M0_TOL first), so it is scaled to m0 = 1
+    exactly: otherwise Delta takes a term (1 - m0) i w that no DLR holds (LNO Fmmm 2.3e-8: Delta's coefficients
+    cancelled 5600-fold, Delta(0+) 6 meV off).
+
     Parameters
     ----------
     Gloc : BlockGf on the fermionic DLR mesh
@@ -74,20 +78,30 @@ def hybridization(Gloc, Sigma):
         Delta and E_imp, the ``Delta_iw`` and ``h_loc0`` of ``solve_generic``.
     """
     Sigma_dynamic, Sigma_static = Sigma
-    Eimp = []
+    Gloc, Eimp = Gloc.copy(), []
     for (bl, g), s in zip(Gloc, Sigma_static):
+        m0 = _zeroth_moment(make_gf_dlr(g), f"G_loc[{bl}]", "the GW checkpoint holds G's norm to ~eps beta wmax: "
+                                                                 "lower its eps (step 5)")
+        e, v = np.linalg.eigh(0.5 * (m0 + m0.conj().T))
+        r = (v * e ** -0.5) @ v.conj().T
+        g.data[:] = r @ g.data @ r
         g0 = g.copy()
         g0.data[:] = np.linalg.inv(np.linalg.inv(g.data) + Sigma_dynamic[bl].data + s)
         coef = make_gf_dlr(g0)
-        m0 = coef.data.sum(axis=0)
-        if np.abs(m0 - np.eye(len(m0))).max() > M0_TOL:
-            raise RuntimeError(f"hybridization: G0[{bl}]'s DLR zeroth moment is {np.abs(m0 - np.eye(len(m0))).max():.1e} "
-                               f"from the identity (> {M0_TOL:.0e}): the DLR mesh does not represent G0; "
-                               f"raise dlr_wmax or lower dlr_eps")
+        _zeroth_moment(coef, f"G0[{bl}]", "the DLR mesh does not represent G0: raise dlr_wmax or lower dlr_eps")
         w_l = np.array([w.value for w in coef.mesh]) / g.mesh.beta
         m1 = np.einsum("l,lab->ab", w_l, coef.data)
         Eimp.append(0.5 * (m1 + m1.conj().T))
     return M.hybridization(Eimp, Gloc, Sigma_dynamic, list(Sigma_static)), Eimp
+
+
+def _zeroth_moment(coef, name, fix):
+    """The DLR zeroth moment of ``coef``, a fermion G's DLR coefficients, checked to be the identity to M0_TOL."""
+    m0 = coef.data.sum(axis=0)
+    if np.abs(m0 - np.eye(len(m0))).max() > M0_TOL:
+        raise RuntimeError(f"hybridization: {name}'s DLR zeroth moment is {np.abs(m0 - np.eye(len(m0))).max():.1e} "
+                           f"from the identity (> {M0_TOL:.0e}): {fix}")
+    return m0
 
 
 def bosonic_weiss(Wloc, V, Pi):
@@ -178,9 +192,9 @@ def self_energy(res):
 def polarization(res, U, V):
     r"""
     The impurity polarization of a ``solve_generic`` result, ``Pi_iw``: density-density, on U's mesh,
-    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``), projected
-    onto causal form (``bath_fit.causal_projection``). Raises where max eig(U' chi) >= 1, with
-    :math:`U'_{ab} = (V + U)_{aabb}`: the Dyson equation of Pi crossed a pole, which no noise produces.
+    :math:`\Pi = \chi [U'\chi - 1]^{-1}` of the orbital charges (``triqs.solver_utils.polarization``), as the
+    solve measured it. A solve whose U is not yet self-consistent can measure chi beyond the pole U' chi = 1, so
+    this Pi may be non-causal; ``Lattice.embed`` damps it in chi, checks the pole and projects the damped one.
 
     Parameters
     ----------
@@ -193,18 +207,7 @@ def polarization(res, U, V):
     -------
     Gf, target (n, n), on U's mesh
     """
-    nb = V.shape[0]
-    a = np.arange(nb)
-
-    def u_prime(k):
-        return (V + U.data[k])[a[:, None], a[:, None], a[None, :], a[None, :]].real
-
-    P = res.Pi_iw
-    eig = max(np.linalg.eigvals(u_prime(k) @ np.linalg.solve(P.data[k] @ u_prime(k) - np.eye(nb), P.data[k])).real.max()
-              for k in range(len(P.data)))
-    if eig >= 1.0 - 2e-5:
-        raise RuntimeError(f"polarization: max eig(U' chi) = {eig:.6f} >= 1, the Dyson equation of Pi_imp crossed a pole")
-    return causal_projection(P, "Pi_imp")[0]
+    return res.Pi_iw
 
 
 def _total_density(S):
@@ -215,19 +218,41 @@ def _total_density(S):
     return float(sum(np.sum(d) for d in S.results.densities.values()))
 
 
+def static_shift(Gloc, Sigma, V, U):
+    r"""
+    Where ``match_density`` starts: the mean over the impurity's spin-orbitals of
+    :math:`\Sigma_{HF}[\rho_{loc}; V, V + \mathcal{U}(0)] - \Sigma^\infty`, the static self-energy the solve
+    will produce at its interaction less the (damped) one ``hybridization`` takes out of E_imp.
+
+    The mixing lags Sigma^infty behind a U that moves, and mu_imp mostly absorbs that lag: Sr2RuO4 cycles 1-6
+    (rusty 7754497) needed 1.11 ... 2.79 eV, and this predicted each within 0.11 eV; the last cycle's mu missed
+    by up to 1.7 eV. At self-consistency it is zero.
+
+    Gloc : BlockGf; Sigma : (BlockGf, list of ndarray), as ``hybridization``; V : ndarray (n, n, n, n);
+    U : Gf on the bosonic DLR mesh, target (n, n, n, n), the retarded part (``bosonic_weiss``). Returns Ha.
+    """
+    gf_struct = gf_struct_of(Gloc)
+    rho = make_gf_dlr(Gloc).density()
+    rho = blk_arr_to_arr([rho[bl] for bl, _ in gf_struct], gf_struct)
+    u0 = U.data[[p.index for p in U.mesh].index(0)]
+    hf = arr_to_blk_arr(eval_hf_dc(rho, V, V + u0), gf_struct)
+    gap = sum(np.trace(h - s).real for h, s in zip(hf, Sigma[1]))
+    return gap / sum(n for _, n in gf_struct)
+
+
 def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu0=0.0, dn_dmu=None,
                   **solver_params):
     r"""
     The impurity chemical potential whose impurity density matches
-    :math:`N_{loc} = \mathrm{Tr}\, G_{loc}(\tau = \beta^-)` within ``tolerance``.
+    :math:`N_{loc} = \mathrm{Tr}\, G_{loc}(\tau = \beta^-)`.
 
     N(mu) is one density-only solve (``solve_density`` of the solver with ``solver_params``, silent)
     at the levels :math:`E_{imp} - \mu`, increasing in mu. The search starts at ``mu0``, grows a
     bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)` when ``dn_dmu``
     is known (the previous search's), else 0.1 Ha, then closes it by regula falsi with the Illinois
-    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Pass the
-    previous cycle's ``mu`` and ``dn_dmu`` back in: the first step then brackets, and the search usually
-    closes in three solves.
+    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Once a solve is within
+    ``tolerance``, mu takes the secant step to N_loc without another solve. Start at ``static_shift`` and pass the previous search's ``dn_dmu`` back in: the first solve then usually
+    matches, and otherwise its step brackets.
 
     Parameters
     ----------
@@ -238,9 +263,9 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     Gloc : BlockGf
         Its density is the target.
     tolerance : float
-        Electrons. Default 0.1.
+        Electrons, of the last solve; the secant step then removes what is left of it. Default 0.1.
     mu0 : float
-        Where the search starts (Ha). Default 0: at self-consistency the impurity levels need no shift.
+        Where the search starts (Ha), ``static_shift``. Default 0: at self-consistency the levels need no shift.
     dn_dmu : float, optional
         dN/dmu of the previous search.
     **solver_params
@@ -271,7 +296,8 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
 
     a, fa = mu0, f(mu0)
     if abs(fa) < tolerance:
-        return levels(a), a, dn_dmu
+        mu = a - fa / dn_dmu if dn_dmu else a
+        return levels(mu), mu, dn_dmu
     direction = -np.sign(fa)
     step = 1.5 * abs(fa) / dn_dmu if dn_dmu else 0.1
     b, fb = a + direction * step, f(a + direction * step)
@@ -279,17 +305,19 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
         step *= 2
         a, fa = b, fb
         b, fb = a + direction * step, f(a + direction * step)
-    slope = (fb - fa) / (b - a)
+    slope, last = (fb - fa) / (b - a), abs(b - a)
     while abs(fb) >= tolerance:
         c_ = (a * fb - b * fa) / (fb - fa)
         fc = f(c_)
-        slope = (fc - fb) / (c_ - b)
+        slope, last = (fc - fb) / (c_ - b), abs(c_ - b)
         if np.sign(fc) == np.sign(fb):
             fa /= 2
         else:
             a, fa = b, fb
         b, fb = c_, fc
-    return levels(b), b, abs(slope)
+    # N(mu) increases: a secant that falls, or that reaches past the last step, is noise
+    mu = b - fb / slope if slope > 0 and abs(fb) <= slope * last else b
+    return levels(mu), mu, abs(slope)
 
 
 def max_tau_norm(A):

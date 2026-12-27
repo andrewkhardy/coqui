@@ -31,7 +31,7 @@
 
 - `run_gw_edmft(gw, solve_generic, niter, *, solve_density=None, **solver_params)` runs the `Lattice` loop above as one call, for any number of impurities; its params-dict interface is removed, and with it the `ImpuritySolver` backends (`solver.type`, `solver.mu_search`, `reuse_config`, the CT-INT backend), `solve_impurities_from_chkpt`, `DMFTState` and the user-set `causal_projection` bath fits. The impurity results in the DMFT checkpoint are `Sigma_infty`, `Sigma_iw_data`, `Pi_iw_data`, their `_dc` terms, `convergence` and `density`.
 - The impurity levels E_imp are now G0's exact first moment from its DLR coefficients instead of a two-point high-frequency estimate (`extract_h0_and_delta`); the Weiss fields are evaluated at the DLR nodes instead of the IAFT grid.
-- `match_density(..., mu0=0.0, dn_dmu=None, **solver_params)` returns `(levels, mu, dn_dmu)`, so each search can start from the previous one.
+- `match_density(..., mu0=0.0, dn_dmu=None, **solver_params)` returns `(levels, mu, dn_dmu)`, so each search can start from the previous one, and ends with a secant step to the lattice density without another solve.
 - One input interface for every quasiparticle approximation: `qp_approx` selects the scheme (`"qp_eqn"` or `"lqp"`, replacing `qp_type`), and each scheme reads its controls from its own nested block, `qp_eqn` or `lqp`, instead of flat keys.
 - The flat quasiparticle-equation keys of `evgw`, `qpgw`, `downfold_1e`, `gw_downfold` and `band_interpolation` move into the `qp_eqn` block: `ac_alg` → `qp_eqn.ac_alg`, `Nfit`/`qp_Nfit` → `qp_eqn.ac_nfit`, `eta`/`qp_eta` → `qp_eqn.eta`, `off_diag_mode` → `qp_eqn.off_diag_mode`, `qp_tol` → `qp_eqn.tol`. 
 - `band_plot` no longer draws the legend: call `ax.legend()` after plotting.

@@ -38,6 +38,7 @@ The checkpoint and CoQuí's C++ stay on the IAFT grid of the GW checkpoint. What
 and takes back lives on one pair of DLR meshes (``mesh_f``, ``mesh_b``); it converts at that boundary.
 """
 import os
+import h5py
 import numpy as np
 from h5 import HDFArchive
 import triqs.utility.mpi as mpi
@@ -51,8 +52,8 @@ from coqui.dmft.weiss import (get_proj_info, chemistry_to_product_basis, product
                               eval_hf_dc, eval_gw_dc_t, solve_gw_dc, embed_impurities,
                               hubbard_kanamori_coulomb, make_hermitian)
 from coqui.dmft.triqs_utils import (dlr_meshes, gf_dlr_from_ir, gf_dlr_to_ir, gf_dlr_to_ir_phsym,
-                                    blk_arr_to_arr, arr_to_blk_arr)
-from coqui.dmft.bath_fit import causal_guard
+                                    blk_arr_to_arr, arr_to_blk_arr, ir_filter_matrix)
+from coqui.dmft.bath_fit import causal_guard, causal_projection
 from coqui.dmft.impurity import max_tau_norm, bosonic_weiss
 from coqui.dmft.io import print_title_box, save_impurities, update_impurity_results_from_chkpt
 
@@ -73,6 +74,43 @@ def _mix(curr, prev, mixing):
             raise ValueError(f"lattice::_mix: shape mismatch {c.shape} vs {p.shape}")
         c *= mixing
         c += (1 - mixing) * p
+
+
+def _damp_polarization(Pi, Pi_prev, U, V, mixing):
+    r"""
+    Pi_imp damped in the impurity's charge susceptibility: with the solve's :math:`U' = V + U`,
+    :math:`\chi = [\Pi U' - 1]^{-1} \Pi` of the solve and of ``Pi_prev``, mixed as
+    :math:`\chi \leftarrow m \chi + (1 - m) \chi_{prev}`, and :math:`\Pi = \chi [U' \chi - 1]^{-1}`.
+    Pi is the bosonic self-energy, singular where U' chi = 1; a solve whose U is not yet self-consistent
+    can measure a chi beyond that pole (LNO Fmmm cycle 0: max eig U' chi 1.12, Pi_imp up to 180 / Ha),
+    and a linear mix of Pi keeps the pole while a mix of chi, a causal correlation function, does not.
+    The fixed point is the same. Raises when the damped chi still reaches the pole.
+
+    Pi, Pi_prev : Gf on the bosonic DLR mesh, target (n, n) (density-density) or (n, n, n, n)
+    U : Gf, target (n, n, n, n), the retarded interaction of the solve; V : ndarray (n, n, n, n)
+    """
+    n = V.shape[0]
+    up = V[None] + U.data
+    if len(Pi.target_shape) == 2:
+        a = np.arange(n)
+        up = up[:, a[:, None], a[:, None], a[None, :], a[None, :]]
+    N = n * n if len(Pi.target_shape) == 4 else n
+    up = up.reshape(-1, N, N)
+    eye = np.eye(N)
+
+    def chi(P):
+        p = P.data.reshape(-1, N, N)
+        return np.linalg.solve(p @ up - eye, p)
+
+    c = mixing * chi(Pi) + (1 - mixing) * chi(Pi_prev)
+    eig = max(np.linalg.eigvals(u @ x).real.max() for u, x in zip(up, c))
+    if eig >= 1.0 - 2e-5:
+        raise RuntimeError(f"_damp_polarization: the damped chi has max eig(U' chi) = {eig:.6f} >= 1")
+    out = Pi.copy()
+    out.data[:] = np.linalg.solve(np.swapaxes(up @ c - eye, 1, 2), np.swapaxes(c, 1, 2)).swapaxes(1, 2).reshape(
+        out.data.shape)
+    app_log(1, f"  Pi_imp damped in chi (mixing {mixing}): max eig(U' chi) {eig:.3f}")
+    return out
 
 
 class Lattice:
@@ -163,7 +201,7 @@ class Lattice:
 
     # ------------------------------------------------------------------ the loop
 
-    def start(self):
+    def start(self, seed=None):
         r"""
         The impurity self-energy and polarization the loop starts from, one ``(Sigma, Pi)`` per
         impurity, on the DLR meshes: those of the last iteration of ``chkpt_h5`` (a restart), else the
@@ -175,6 +213,10 @@ class Lattice:
             \Pi_{imp} = \Pi_{RPA}[G_{loc}],
 
         with :math:`\mathcal{U}_0 = W_{loc}[1 + \Pi_{RPA} W_{loc}]^{-1}` (``impurity.bosonic_weiss``, the solver's U).
+
+        ``seed``, the ``chkpt_h5`` of another run on the same meshes (a neighbouring filling, say), starts
+        the loop instead from its last impurity terms less their double counting, added to these local GW
+        ones and embedded in the lattice; the damping of the first cycle mixes towards them.
 
         Returns
         -------
@@ -199,6 +241,8 @@ class Lattice:
             r['Sigma_infty'] = arr_to_blk_arr(eval_hf_dc(l['rho'], V, u0 + V), r['gf_struct'])
             r['Sigma_iw_data'] = arr_to_blk_arr(iaft.tau_to_w(eval_gw_dc_t(G, W_t), 'f'), r['gf_struct'])
             r['Pi_iw_data'] = r['Pi_iw_dc_data'] = [pi_w]
+        if seed is not None:
+            self._seed(seed)
         return self._weiss_inputs()
 
     def local(self):
@@ -258,7 +302,14 @@ class Lattice:
                                  density_only=self.density_only, gf_struct=r['gf_struct']))
             r['Sigma_iw_data'] = make_hermitian(gf_dlr_to_ir(Sigma[i][0], iaft))
             r['Sigma_infty'] = [np.asarray(s, dtype=complex) for s in Sigma[i][1]]
-            r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(Pi[i], iaft)]
+            # Pi_imp damped here, in chi (_damp_polarization), towards the previous damped one (Pi_DC at first);
+            # screen_type "rpa" screens with Pi_DC and keeps the solve's Pi_imp as a record
+            if self.screen_type == "rpa":
+                r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(Pi[i], iaft)]
+            else:
+                prev = r['Pi_iw_dc_data'][0] if self._prev is None else self._prev[i]['Pi_iw_data'][0]
+                pi = _damp_polarization(Pi[i], gf_dlr_from_ir(prev, iaft, self.mesh_b), U[i], l['V'], self.mixing)
+                r['Pi_iw_data'] = [gf_dlr_to_ir_phsym(causal_projection(pi, f"Pi_imp {i} (damped)")[0], iaft)]
             r['density'] = float(np.trace(l['rho'][0] + l['rho'][1]).real)
             r['convergence'], G0, u_dd = self._convergence(i, l, Sigma[i], Pi[i], U[i], r)
             weiss.append((G0, u_dd))
@@ -266,12 +317,8 @@ class Lattice:
         self._weiss = weiss
         self._damp()
         self._save(problems)
-        self._embed_local()
-        coqui.dmft_embed(self.mf, self._embed_params, projector_info=self.proj_info,
-                         local_hf_potentials=self._embedded[1], local_sigma_dynamic=self._embedded[0])
-        self.mpi.barrier()
+        self._embed_lattice()
         self.iteration += 1
-        self._loc = None
         return self._weiss_inputs()
 
     def solve(self):
@@ -279,13 +326,38 @@ class Lattice:
         One GW iteration of the lattice with the impurity terms embedded: the GW self-energy of
         :math:`G = [G_0^{-1} - \Sigma_{GW} - (\Sigma_{imp} - \Sigma_{DC})]^{-1}`, screened with
         :math:`P = P_{GW} + \Pi_{imp} - \Pi_{DC}` (``screen_type``), damped by ``gw_mixing``.
+        The new Sigma_GW passes through the DLR of 10 eps beta wmax (``_filter_sigma``).
         """
         g_source, g_iter = self._latest_g()
         coqui.run_gw(dict(self._gw_params, greens_func_source=g_source, greens_func_iteration=g_iter),
                      h_int=self.thc, projector_info=self.proj_info,
                      local_polarizabilities=None if self._embedded is None else self._embedded[2])
         self.mpi.barrier()
+        self._filter_sigma()
         self._loc = None
+
+    def _filter_sigma(self):
+        """
+        Sigma_GW of the last GW iteration, through the DLR of 10 eps beta wmax (``ir_filter_matrix``), in the
+        checkpoint, before the next embedding builds G from it. The damped GW update amplifies the part of
+        Sigma beyond that accuracy, cancelling coefficients at the smallest DLR poles, ~4.5x per cycle on
+        Sr2RuO4 at eps 1e-11 whatever the impurity did (7749793, 7767913): G's norm was off by 3e-6 at cycle 5.
+        The filter changes Sigma by ~1e-4 of its size and keeps G's norm at ~1e-9.
+        """
+        if self.mpi.root():
+            P = ir_filter_matrix(self.iaft)
+            with h5py.File(self.coqui_h5, 'r+') as f:
+                it = int(f['scf/final_iter'][()])
+                sigma = f[f'scf/iter{it}/Sigma_tskij']       # (t, s, k, i, j, re/im)
+                change = 0.0
+                for k in range(sigma.shape[2]):
+                    s = sigma[:, :, k]
+                    s_f = np.tensordot(P, s, axes=(1, 0))
+                    change = max(change, float(np.abs(s_f - s).max()))
+                    sigma[:, :, k] = s_f
+            app_log(1, f"Sigma_GW (scf/iter{it}) through the DLR of eps {10 * self.iaft.eps * self.iaft.lmbda:.0e}: "
+                       f"max |change| {change:.1e} Ha\n")
+        self.mpi.barrier()
 
     # ------------------------------------------------------------------ internals
 
@@ -371,16 +443,23 @@ class Lattice:
 
     def _damp(self):
         """x <- mixing x + (1 - mixing) x_previous for the impurity terms and the double counting; in
-        the first iteration (no previous) the impurity terms are mixed with the double counting."""
+        the first iteration (no previous) the impurity terms are mixed with the double counting. Pi_imp
+        is damped in embed, in chi (_damp_polarization)."""
         if self._prev is None:
             for r in self._results:
                 for imp, dc in _DAMPED_PAIRS:
-                    _mix(r[imp], r[dc], self.mixing)
+                    if imp != 'Pi_iw_data':
+                        _mix(r[imp], r[dc], self.mixing)
         else:
             for r, p in zip(self._results, self._prev):
                 for pair in _DAMPED_PAIRS:
                     for key in pair:
-                        _mix(r[key], p[key], self.mixing)
+                        if key != 'Pi_iw_data':
+                            _mix(r[key], p[key], self.mixing)
+        self._keep()
+
+    def _keep(self):
+        """The damping's previous iteration: a copy of the results."""
         self._prev = [{k: ([a.copy() for a in v] if isinstance(v, list) else np.copy(v)) for k, v in r.items()
                        if k != 'gf_struct'} for r in self._results]
 
@@ -394,6 +473,40 @@ class Lattice:
                     ar["dmft"][f"iter{self.iteration}"][f"impurity_{i}"]["problem"] = problem
                 ar["dmft"]["final_iter"] = self.iteration
         mpi.barrier()
+
+    def _seed(self, seed):
+        """Add the last impurity terms of ``seed`` less their double counting to the local GW start, keep the
+        sum as the damping's previous iteration, and embed it in the lattice."""
+        src = [{} for _ in self._results]
+        it = update_impurity_results_from_chkpt(src, seed)
+        mesh = None
+        if mpi.is_master_node():
+            with HDFArchive(seed, 'r') as ar:
+                m = ar[f'dmft/iter{it}/impurity_0/problem/G0'].mesh
+                mesh = (m.beta, m.w_max, m.eps)
+        mesh = mpi.bcast(mesh)
+        if not np.allclose(mesh, (self.mesh_f.beta, self.mesh_f.w_max, self.mesh_f.eps), rtol=1e-12, atol=0):
+            raise ValueError(f"Lattice.start: seed {seed} is on the DLR mesh (beta, wmax, eps) {mesh}, this run on "
+                             f"{(self.mesh_f.beta, self.mesh_f.w_max, self.mesh_f.eps)}")
+        for r, s in zip(self._results, src):
+            for imp, dc in _DAMPED_PAIRS:
+                if [np.shape(a) for a in r[imp]] != [np.shape(a) for a in s[imp]]:
+                    raise ValueError(f"Lattice.start: seed {seed} {imp} has shapes {[np.shape(a) for a in s[imp]]}, "
+                                     f"this run {[np.shape(a) for a in r[imp]]}")
+                r[dc] = r[imp]       # the local GW start is this lattice's double counting
+                r[imp] = [a + x - y for a, x, y in zip(r[dc], s[imp], s[dc])]
+        self._keep()
+        self._embed_lattice()
+        app_log(1, f"Seeded from {seed}, DMFT iteration {it}: its Sigma_imp - Sigma_DC and Pi_imp - Pi_DC are "
+                   f"added to the local GW start and embedded.\n")
+
+    def _embed_lattice(self):
+        """``_embed_local``, then Sigma_imp - Sigma_DC into the lattice Green's function (``coqui.dmft_embed``)."""
+        self._embed_local()
+        coqui.dmft_embed(self.mf, self._embed_params, projector_info=self.proj_info,
+                         local_hf_potentials=self._embedded[1], local_sigma_dynamic=self._embedded[0])
+        self.mpi.barrier()
+        self._loc = None
 
     def _embed_local(self):
         """The damped impurity terms and their double counting in the local space (embed_impurities)."""

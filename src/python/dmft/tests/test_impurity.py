@@ -16,7 +16,7 @@ from coqui.dmft.impurity import hybridization, bosonic_weiss, D0_iw, self_energy
 from coqui.dmft.triqs_utils import make_density_density, make_kanamori, make_slater, blk_arr_to_arr
 from coqui.dmft.weiss import compute_weiss_boson_w, density_density_to_product_basis, embed_impurities
 from coqui.dmft.bath_fit import (causality_violation, causality_significance, causal_guard, causal_projection,
-                                 CAUSAL_TOL, CAUSAL_MAX)
+                                 _from_matrices, CAUSAL_TOL, CAUSAL_MAX)
 from coqui.dmft.triqs_utils import eval_on_points
 
 BETA = 20.0
@@ -154,6 +154,23 @@ def test_match_density_warm_start():
     assert f.calls == 1 and s == 2.5
 
 
+def test_match_density_secant_step():
+    """The solve that ends the search is only within the tolerance; the mu returned is at N_loc, by the secant step
+    (N linear here), with no solve more, whether the first solve matched or a bracket closed."""
+    G = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
+    for _, g in G:
+        for k, w in enumerate(MESH_F):
+            g.data[k] = 1 / (complex(w) - 0.3) * np.eye(1)
+    exact = (sum(np.trace(r).real for r in make_gf_dlr(G).density().values()) - 2) / 3
+    E = [np.zeros((1, 1)), np.zeros((1, 1))]
+    for mu0, slope, calls in ((exact + 0.008, 3.0, 1), (exact + 0.018, 3.0, 2), (exact - 0.018, 3.0, 2)):
+        f = _Density()
+        levels, mu, _ = match_density(f, None, E, None, None, G, tolerance=0.03, mu0=mu0, dn_dmu=slope)
+        assert f.calls == calls and np.isclose(mu, exact, atol=1e-12) and np.isclose(levels[0][0, 0], -mu)
+    f = _Density()                                               # no slope yet: the solve's own mu
+    assert match_density(f, None, E, None, None, G, tolerance=0.03, mu0=exact + 0.008)[1] == exact + 0.008
+
+
 def kanamori_tensor(n_orb, U, Up, J):
     """The product-basis tensor of the Kanamori parameters: V_aaaa = U, V_aabb = U', V_abba = V_abab = J."""
     V = np.zeros((n_orb,) * 4)
@@ -263,20 +280,54 @@ def test_polarization_dyson():
 
 def test_causality_guard():
     """A causal screening passes the guard unchanged (no adapol needed); a small positive bump violates it, and
-    its projection is causal; a large one raises."""
+    its projection (6e-3 of max |A| away) is causal; a large one (1.6e-2 away) raises."""
     A = Gf(mesh=MESH_B, target_shape=(2, 2))
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7) + screening([[0.2, 0.0], [0.0, 0.4]], 2.0)
     assert causality_violation(A) <= CAUSAL_TOL
     assert causal_guard(A, "causal") is A
+    pytest.importorskip("adapol")
     C = A.copy()
     C.data[:, 0, 0] += 0.05
     with pytest.raises(RuntimeError):
         causal_guard(C, "wrong")
     B = A.copy()
     B.data[:, 0, 0] += 0.02
-    assert CAUSAL_TOL < causality_violation(B) < CAUSAL_MAX
-    pytest.importorskip("adapol")
+    assert causality_violation(B) > CAUSAL_TOL
     assert causality_violation(causal_guard(B, "bumped")) <= CAUSAL_TOL
+
+
+def test_causality_violation_complete():
+    """Violations the old necessary conditions missed: a negative pole beside a larger positive one keeps
+    Sigma(tau) <= 0, and a positive exchange component of a product-basis screening leaves its density-density
+    block causal. Both read as violations, and the causal ones as 0."""
+    z = np.array([complex(w) for w in MESH_F])
+    S = Gf(mesh=MESH_F, target_shape=(1, 1))
+    S.data[:, 0, 0] = 0.5 / (z - 0.4)
+    assert causality_violation(S) < 1e-12
+    S.data[:, 0, 0] -= 0.1 / (z - 0.45)
+    assert causality_violation(S) > CAUSAL_TOL
+    X = np.random.default_rng(5).normal(size=(4, 4))
+    W = Gf(mesh=MESH_B, target_shape=(2, 2, 2, 2))
+    W.data[:] = _from_matrices(screening(X @ X.T, 0.7).astype(complex), W.data.shape)
+    assert causality_violation(W) < 1e-12
+    W.data[:, 0, 1, 1, 0] += 0.05 * np.abs(W.data).max()      # M[(01), (10)]: an exchange-type entry, off the dd block
+    W.data[:, 1, 0, 0, 1] += 0.05 * np.abs(W.data).max()
+    assert causality_violation(W) > CAUSAL_TOL
+
+
+def test_causality_order_is_the_bubbles():
+    """CoQui's own bubble (weiss.eval_pi_rpa) of free degenerate levels is causal in causality_violation's order:
+    its orbital-changing pairs (Pi[0, 1, 0, 1], a pole at 0) are on the diagonal of the Gram matrix, not off it."""
+    from coqui.dmft.weiss import eval_pi_rpa
+    from coqui.dmft.triqs_utils import gf_dlr_from_ir
+    from coqui.utils.imag_axes_ft import IAFT
+    iaft = IAFT(BETA, 5.0, eps=1e-10, verbose=False)
+    tau, e = iaft.tau_mesh('f'), 0.3
+    G = np.zeros((len(tau), 1, 2, 2), complex)
+    G[:, 0, 0, 0] = G[:, 0, 1, 1] = -np.exp(-e * tau) / (1 + np.exp(-BETA * e))
+    Pi = gf_dlr_from_ir(iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=False), 'b'), iaft, MESH_B)
+    assert abs(Pi.data[list(NU).index(0.0), 0, 1, 0, 1]) > 1e-2
+    assert causality_violation(Pi) < CAUSAL_TOL
 
 
 def test_causal_projection():
@@ -287,7 +338,8 @@ def test_causal_projection():
     A.data[:] = screening([[1.0, 0.3], [0.3, 0.5]], 0.7)
     A.data[:, 0, 0] += 0.05
     P, v = causal_projection(A, "bumped")
-    assert v > CAUSAL_MAX and causality_violation(P) <= CAUSAL_TOL
+    assert v > CAUSAL_TOL and causality_violation(P) <= CAUSAL_TOL
+    assert np.abs(P.data - A.data).max() > CAUSAL_MAX * np.abs(A.data).max()
     z = np.array([complex(w) for w in MESH_F])
     S = Gf(mesh=MESH_F, target_shape=(2, 2))
     S.data[:] = (np.array([[0.5, 0.1], [0.1, 0.3]])[None] / (z - 0.4)[:, None, None]
@@ -296,6 +348,8 @@ def test_causal_projection():
     S.data[:, 1, 1] -= 0.05 / (z - 0.2)
     P, v = causal_projection(S, "negative weight")
     assert v > CAUSAL_TOL and causality_violation(P) <= CAUSAL_TOL
+    # the nearest causal function is 0.026 max |S| away; dropping the negative pole (0.19) is not a projection
+    assert np.abs(P.data - S.data).max() < 0.1 * np.abs(S.data).max()
 
 
 def test_causality_significance():
@@ -324,3 +378,21 @@ def test_eval_on_points():
     vals = eval_on_points(G["up_0"], n_pts, "Fermion", BETA)
     for v, k in zip(vals, n_pts):
         assert np.allclose(np.diag(v), 1.0 / (1j * k * np.pi / BETA - np.array([0.3, -0.2])), atol=1e-8)
+
+
+def test_ir_filter_matrix():
+    """The lattice Sigma filter: real, a projection, exact to its eps on poles inside wmax, and it removes what
+    only the finer IAFT basis holds."""
+    from coqui.utils.imag_axes_ft import IAFT
+    from coqui.dmft.triqs_utils import ir_filter_matrix
+    iaft = IAFT(beta=100.0, wmax=10.0, eps=1e-11, basis="dlr", verbose=False)
+    P = ir_filter_matrix(iaft)
+    tau, beta = iaft.tau_mesh('f'), iaft.beta
+    assert np.isrealobj(P) and P.shape == (iaft.nt_f, iaft.nt_f)
+    assert np.abs(P @ P - P).max() < 1e-8
+    w = np.array([-8.0, -0.3, 0.0, 0.05, 2.0, 9.5])
+    g = (-np.exp(-np.outer(tau, w) * (w > 0) + np.outer(beta - tau, w) * (w <= 0))
+         / (1 + np.exp(-beta * np.abs(w)))).mean(axis=1)
+    assert np.abs(P @ g - g).max() < 10 * 10 * iaft.eps * iaft.lmbda
+    r = np.random.default_rng(1).normal(size=iaft.nt_f)
+    assert np.abs(P @ (r - P @ r)).max() < 1e-8 * np.abs(r).max()

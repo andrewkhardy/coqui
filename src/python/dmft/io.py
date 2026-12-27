@@ -23,6 +23,20 @@ import numpy as np
 from coqui import app_log
 
 
+def on_master(f, *args):
+    """``f(*args)`` on the master rank, broadcast; an exception there is raised on every rank."""
+    out = None
+    if mpi.is_master_node():
+        try:
+            out = f(*args)
+        except Exception as e:
+            out = e
+    out = mpi.bcast(out)
+    if isinstance(out, Exception):
+        raise out
+    return out
+
+
 def print_title_box(name, box_width=19):
     top_left = '╔'
     top_right = '╗'
@@ -129,50 +143,46 @@ def update_impurity_results_from_chkpt(impurity_results, h5_filename, iteration=
     - If the specified iteration does not exist, the function automatically falls back
       to the previous iteration.
     - The function ensures that the checkpoint file is complete and not corrupted.
+    - The master rank reads; an error there is raised on every rank.
     """
-    res_tmp = {}
-    if mpi.is_master_node():
-        with HDFArchive(h5_filename, 'r') as ar:
-            if iteration == -1:
-                if "final_iter" in ar["dmft"].keys():
-                    iteration = ar["dmft"]["final_iter"]
-                else:
-                    # backward compatibility
-                    iteration = ar["dmft"]["final_iteration"]
-            try:
-                _ = ar[f'dmft/iter{iteration}/impurity_0/results']
-            except KeyError:
-                # automatically go to the previous iteration if the current one does not exist
-                app_log(1, 
-                    f"[Warning] Path 'dmft/iter{iteration}/impurity_0/results' "
-                    f"not found in checkpoint file '{h5_filename}'.\n"
-                    f"→ Falling back to the previous iteration: iter{iteration-1}.\n"
-                )
-                iteration -= 1
-            if iteration < 0:
-                raise RuntimeError(
-                    f"[Error] No valid DMFT iteration found in '{h5_filename}'.\n"
-                    f"Expected path 'dmft/iter*/impurity_0/results' but none exist.\n"
-                    f"Ensure the checkpoint file is complete and not corrupted."
-                )
-
-            app_log(1, 
-                f"Loading impurity results from checkpoint '{h5_filename}' "
-                f"at DMFT iteration {iteration}.\n"
-            )
-            for imp_index, res in enumerate(impurity_results):
-                imp_grp = ar[f'dmft/iter{iteration}/impurity_{imp_index}/results']
-                res_tmp.update(read_all_keys(imp_grp))
-                res_tmp = mpi.bcast(res_tmp)
-                res.update(res_tmp)
-    else:
-        for imp_index, res in enumerate(impurity_results):
-            res_tmp = mpi.bcast(res_tmp)
-            res.update(res_tmp)
-
-    iteration = mpi.bcast(iteration)
-
+    iteration, results = on_master(_read_impurity_results, len(impurity_results), h5_filename, iteration)
+    for res, r in zip(impurity_results, results):
+        res.update(r)
     return iteration
+
+
+def _read_impurity_results(n_impurities, h5_filename, iteration):
+    """The iteration read and its results/ of impurities 0..n_impurities-1, one dict each."""
+    with HDFArchive(h5_filename, 'r') as ar:
+        if iteration == -1:
+            if "final_iter" in ar["dmft"].keys():
+                iteration = ar["dmft"]["final_iter"]
+            else:
+                # backward compatibility
+                iteration = ar["dmft"]["final_iteration"]
+        try:
+            _ = ar[f'dmft/iter{iteration}/impurity_0/results']
+        except KeyError:
+            # automatically go to the previous iteration if the current one does not exist
+            app_log(1, 
+                f"[Warning] Path 'dmft/iter{iteration}/impurity_0/results' "
+                f"not found in checkpoint file '{h5_filename}'.\n"
+                f"→ Falling back to the previous iteration: iter{iteration-1}.\n"
+            )
+            iteration -= 1
+        if iteration < 0:
+            raise RuntimeError(
+                f"[Error] No valid DMFT iteration found in '{h5_filename}'.\n"
+                f"Expected path 'dmft/iter*/impurity_0/results' but none exist.\n"
+                f"Ensure the checkpoint file is complete and not corrupted."
+            )
+
+        app_log(1, 
+            f"Loading impurity results from checkpoint '{h5_filename}' "
+            f"at DMFT iteration {iteration}.\n"
+        )
+        return iteration, [read_all_keys(ar[f'dmft/iter{iteration}/impurity_{i}/results'])
+                           for i in range(n_impurities)]
 
 
 def read_all_keys(h5_grp):

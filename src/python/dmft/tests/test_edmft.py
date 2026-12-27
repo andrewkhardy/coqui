@@ -20,6 +20,7 @@ limitations under the License.
 
 import os
 
+import numpy as np
 import pytest
 
 pytest.importorskip("triqs", reason="triqs is required for dmft tests")
@@ -116,7 +117,8 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     writes dmft/iter0/impurity_0/results with Sigma_imp, Pi_imp, their double counting and the
     convergence record (diff_w included), the impurity problem (G_loc, G0, U, W_loc - V, V) beside it, and
     dmft/final_iter = 0; a second Lattice on the same checkpoint restarts
-    at iteration 1."""
+    at iteration 1, and one on a fresh copy seeded with it starts at iteration 0 from the first's
+    Sigma_imp - Sigma_DC and Pi_imp - Pi_DC, embedded, with G_loc and W_loc of the embedded lattice."""
     if downfold_inputs["basis"] != "dlr":
         pytest.skip("one basis is enough for the end-to-end check")
     pytest.importorskip("triqs_cthyb")
@@ -153,3 +155,27 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     restarted = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10)
     restarted.start()
     assert restarted.iteration == 1
+    fresh = f"{out}/seeded"
+    if mpi.root():
+        os.makedirs(fresh)
+        shutil.copy("./svo_dlr.mbpt.h5", f"{fresh}/svo_dlr.mbpt.h5")
+    mpi.barrier()
+    seeded = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=fresh, dlr_wmax=5.0, dlr_eps=1e-10)
+    seeded.start(seed=f"{out}/svo_dlr.mbpt.h5")
+    assert seeded.iteration == 0
+    (Gloc, Wloc, _), = seeded.local()
+    seeded._loc = None
+    (G_embedded, W_embedded, _), = seeded.local()
+    assert np.allclose(Wloc.data, W_embedded.data, rtol=0, atol=1e-10)
+    for bl, g in Gloc:
+        assert np.allclose(g.data, G_embedded[bl].data, rtol=0, atol=1e-10)
+    if mpi.root():
+        r = seeded._results[0]
+        with HDFArchive(f"{out}/svo_dlr.mbpt.h5", 'r') as ar:
+            src = ar["dmft/iter0/impurity_0/results"]
+            for imp, dc in (("Sigma_infty", "Sigma_infty_dc"), ("Sigma_iw_data", "Sigma_iw_dc_data"),
+                            ("Pi_iw_data", "Pi_iw_dc_data")):
+                for a, b, x, y in zip(r[imp], r[dc], src[imp], src[dc]):
+                    assert np.allclose(np.subtract(a, b), np.subtract(x, y), rtol=0, atol=1e-12), imp
+        with HDFArchive(f"{fresh}/svo_dlr.mbpt.h5", 'r') as ar:
+            assert "embed" in ar.keys()

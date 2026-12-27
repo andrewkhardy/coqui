@@ -43,7 +43,7 @@ This module relies on the TRIQS ecosystem, in particular:
 """
 import numpy as np
 
-from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq
+from triqs.gfs import Gf, make_gf_dlr, BlockGf, MeshDLR, MeshDLRImFreq, MeshDLRImTime
 from triqs.mesh import MatsubaraFreq
 from triqs.operators import Operator, c_dag, c, util
 from coqui import app_log
@@ -165,18 +165,45 @@ def _keep_terms(op, kinds, name):
 
 def gf_dlr_from_ir(a_ir, iaft, mesh):
     """
-    An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``, by the IAFT
-    interpolation (exact within the IAFT's eps). Fermions: ``a_ir`` on the full mesh
+    An array on the IAFT Matsubara mesh as a ``Gf`` on the DLR Matsubara mesh ``mesh``. A GW checkpoint
+    holds G, Sigma and W only to ~eps beta wmax, so they pass through the DLR of 10 eps beta wmax (exact
+    evaluation at its tau nodes, a square solve, exact evaluation on ``mesh``); at the IAFT's own eps that
+    error becomes cancelling coefficients that wreck the high-frequency moments (Sr2RuO4 at 1e-11: E_imp
+    off by 75 meV, Delta(0+) > 0). Fermions: ``a_ir`` on the full mesh
     ``(nw_f,) + target_shape``; bosons: on its non-negative half ``(nw_b_half,) + target_shape``
     (particle-hole symmetric, as CoQuí keeps W and Pi).
     """
-    idx = np.array([w.index for w in mesh])
+    fermion = mesh.statistic == 'Fermion'
+    tm = _coarse_imtime(iaft, mesh.beta, mesh.statistic, mesh.w_max)
+    tau = np.array([float(t.value) for t in tm])
+    g_t = Gf(mesh=tm, target_shape=a_ir.shape[1:])
+    g_t.data[:] = (iaft.tau_interpolate(iaft.w_to_tau(a_ir, 'f'), tau, 'f') if fermion else
+                   iaft.tau_interpolate_phsym(iaft.w_to_tau_phsym(a_ir, 'b'), tau, 'b'))
     g = Gf(mesh=mesh, target_shape=a_ir.shape[1:])
-    if mesh.statistic == 'Fermion':
-        g.data[:] = iaft.w_interpolate(a_ir, idx, stats='f', phys_notation=True)
-    else:
-        g.data[:] = iaft.w_interpolate_phsym(a_ir, idx, stats='b', phys_notation=True)
+    g.data[:] = eval_on_points(make_gf_dlr(g_t), 2 * np.array([w.index for w in mesh]) + fermion,
+                               mesh.statistic, mesh.beta)
     return g
+
+
+def _coarse_imtime(iaft, beta, statistic, w_max):
+    """The tau nodes of the DLR of 10 eps beta wmax: the accuracy a GW checkpoint holds G, Sigma and W to."""
+    return MeshDLRImTime(beta=beta, statistic=statistic, w_max=w_max, eps=10 * iaft.eps * iaft.lmbda,
+                         symmetrize=True)
+
+
+def ir_filter_matrix(iaft):
+    """
+    The real (nt_f, nt_f) matrix that passes a fermionic array on the IAFT tau nodes through the DLR of
+    10 eps beta wmax at the IAFT's own wmax, as ``gf_dlr_from_ir`` does: exact evaluation at that DLR's
+    tau nodes, a square solve, exact evaluation back on the IAFT nodes. It removes what the IAFT basis
+    holds beyond the checkpoint's accuracy, the cancelling coefficients that a lattice GW loop amplifies.
+    """
+    tm = _coarse_imtime(iaft, iaft.beta, 'Fermion', iaft.wmax)
+    g = Gf(mesh=tm, target_shape=[iaft.nt_f])
+    g.data[:] = iaft.tau_interpolate(np.eye(iaft.nt_f, dtype=complex),
+                                     np.array([float(t.value) for t in tm]), 'f')
+    coef = make_gf_dlr(g)
+    return np.array([coef(float(t)) for t in iaft.tau_mesh('f')]).real
 
 
 def eval_on_points(g, n, stat, beta):
