@@ -248,11 +248,13 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
 
     N(mu) is one density-only solve (``solve_density`` of the solver with ``solver_params``, silent)
     at the levels :math:`E_{imp} - \mu`, increasing in mu. The search starts at ``mu0``, grows a
-    bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)` when ``dn_dmu``
-    is known (the previous search's), else 0.1 Ha, then closes it by regula falsi with the Illinois
-    correction, which keeps the bracket when QMC noise bends N(mu); at most 12 solves. Once a solve is within
-    ``tolerance``, mu takes the secant step to N_loc without another solve. Start at ``static_shift`` and pass the previous search's ``dn_dmu`` back in: the first solve then usually
-    matches, and otherwise its step brackets.
+    bracket geometrically, its first step :math:`1.5\,|N(\mu_0) - N_{loc}| / (dN/d\mu)`, with ``dn_dmu``
+    (the previous search's) or else G_loc's own at fixed Delta and Sigma, at most 0.1 Ha, then closes it by
+    regula falsi with the Illinois correction, which keeps the bracket when QMC noise bends N(mu); at most 12
+    solves. Once a solve is within ``tolerance``, mu takes the step to N_loc along dN/dmu without another solve,
+    the slope being this search's over a change of N of at least 2 ``tolerance``, else ``dn_dmu``; with neither (a
+    first solve that matches in the first search) further solves measure it. Pass the previous search's ``dn_dmu``
+    back in: the first solve then usually matches, and otherwise its step brackets.
 
     Parameters
     ----------
@@ -263,7 +265,7 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     Gloc : BlockGf
         Its density is the target.
     tolerance : float
-        Electrons, of the last solve; the secant step then removes what is left of it. Default 0.1.
+        Electrons, of the last solve; the step along dN/dmu then removes what is left of it. Default 0.1.
     mu0 : float
         Where the search starts (Ha), ``static_shift``. Default 0: at self-consistency the levels need no shift.
     dn_dmu : float, optional
@@ -274,8 +276,7 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     Returns
     -------
     (list of ndarray, float, float)
-        The levels :math:`E_{imp} - \mu`, mu, and dN/dmu (the last secant slope; ``dn_dmu`` if the
-        first solve already matched).
+        The levels :math:`E_{imp} - \mu`, mu, and dN/dmu, the slope of the last step.
     """
     target = sum(np.trace(r).real for r in make_gf_dlr(Gloc).density().values())
     params = dict(solver_params, verbosity=0)
@@ -283,41 +284,52 @@ def match_density(solve_density, Delta, Eimp, h_int, D0, Gloc, tolerance=0.1, mu
     def levels(mu):
         return [e - mu * np.eye(len(e)) for e in Eimp]
 
-    n_solves = [0]
+    solves = []         # (mu, N - N_loc)
 
     def f(mu):
-        n_solves[0] += 1
-        if n_solves[0] > 12:
+        if len(solves) == 12:
             raise RuntimeError(f"match_density: no mu within {tolerance} electrons of {target:.4f} in 12 solves "
-                               f"(last mu {mu:+.6f} Ha)")
+                               f"(last mu {solves[-1][0]:+.6f} Ha)")
         r = _total_density(solve_density(Delta, levels(mu), h_int, D0, **params).Solver) - target
-        app_log(1, f"  mu_imp search {n_solves[0]}: mu {mu:+.6f} Ha, N {r + target:.4f}, target {target:.4f}")
+        solves.append((mu, r))
+        app_log(1, f"  mu_imp search {len(solves)}: mu {mu:+.6f} Ha, N {r + target:.4f}, target {target:.4f}")
         return r
 
-    a, fa = mu0, f(mu0)
-    if abs(fa) < tolerance:
-        mu = a - fa / dn_dmu if dn_dmu else a
-        return levels(mu), mu, dn_dmu
-    direction = -np.sign(fa)
-    step = 1.5 * abs(fa) / dn_dmu if dn_dmu else 0.1
-    b, fb = a + direction * step, f(a + direction * step)
-    while np.sign(fb) == np.sign(fa) and abs(fb) >= tolerance:
-        step *= 2
+    def slope_at(b, fb):
+        """dN/dmu from the solve nearest b whose N differs by 2 tolerance or more, a change noise does not make; else dn_dmu."""
+        far = [(abs(m - b), (r - fb) / (m - b)) for m, r in solves if abs(r - fb) >= 2 * tolerance]
+        return min(((d, x) for d, x in far if x > 0), default=(0.0, dn_dmu))[1]
+
+    a, fa = b, fb = mu0, f(mu0)
+    direction = -np.sign(fa) or 1.0
+    step = 1.5 * abs(fa) / dn_dmu if dn_dmu else min(0.1, 1.5 * max(abs(fa), 2 * tolerance) / _bubble_slope(Gloc))
+    while abs(fb) >= tolerance and np.sign(fb) == np.sign(fa):
         a, fa = b, fb
         b, fb = a + direction * step, f(a + direction * step)
-    slope, last = (fb - fa) / (b - a), abs(b - a)
+        step *= 2
     while abs(fb) >= tolerance:
         c_ = (a * fb - b * fa) / (fb - fa)
         fc = f(c_)
-        slope, last = (fc - fb) / (c_ - b), abs(c_ - b)
         if np.sign(fc) == np.sign(fb):
             fa /= 2
         else:
             a, fa = b, fb
         b, fb = c_, fc
-    # N(mu) increases: a secant that falls, or that reaches past the last step, is noise
-    mu = b - fb / slope if slope > 0 and abs(fb) <= slope * last else b
-    return levels(mu), mu, abs(slope)
+    slope = slope_at(b, fb)
+    while slope is None:         # the first solve matched and no search has measured the slope yet
+        f(b + direction * step)
+        step *= 4
+        slope = slope_at(b, fb)
+    mu = b - fb / slope
+    return levels(mu), mu, slope
+
+
+def _bubble_slope(G):
+    """dN/dmu of G at fixed Delta and Sigma, -T sum_n Tr G(i w_n)^2."""
+    g2 = G.copy()
+    for _, g in g2:
+        g.data[:] = -g.data @ g.data
+    return sum(np.trace(r).real for r in make_gf_dlr(g2).density().values())
 
 
 def max_tau_norm(A):

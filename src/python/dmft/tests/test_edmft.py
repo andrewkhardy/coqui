@@ -118,7 +118,8 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     convergence record (diff_w included), the impurity problem (G_loc, G0, U, W_loc - V, V) beside it, and
     dmft/final_iter = 0; a second Lattice on the same checkpoint restarts
     at iteration 1, and one on a fresh copy seeded with it starts at iteration 0 from the first's
-    Sigma_imp - Sigma_DC and Pi_imp - Pi_DC, embedded, with G_loc and W_loc of the embedded lattice."""
+    Sigma_imp - Sigma_DC and Pi_imp - Pi_DC, embedded, with G_loc and W_loc of the embedded lattice. The first
+    averages over the t2g shell's threefold axis (site_groups), so its G_loc has equal blocks."""
     if downfold_inputs["basis"] != "dlr":
         pytest.skip("one basis is enough for the end-to-end check")
     pytest.importorskip("triqs_cthyb")
@@ -138,7 +139,8 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
     if mpi.root():
         shutil.copy("./svo_dlr.mbpt.h5", f"{out}/svo_dlr.mbpt.h5")
     mpi.barrier()
-    gw = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10)
+    threefold = [np.roll(np.eye(3), k, axis=0) for k in range(3)]
+    gw = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10, site_groups=[threefold])
     cd.run_gw_edmft(gw, solve_generic, 1, n_cycles=2000, random_seed=5)
     mpi.barrier()
     if mpi.root():
@@ -151,6 +153,7 @@ def test_gw_edmft_one_cycle(downfold_inputs, mpi, tmp_path):
             assert res["convergence"][5] >= 0                     # |W_loc - W_imp| is computed
             problem = ar["dmft/iter0/impurity_0/problem"]
             assert set(problem.keys()) == {"Gloc", "G0", "U", "Wloc", "V"}
+            assert np.allclose(problem["Gloc"]["up_0"].data, problem["Gloc"]["up_1"].data, rtol=0, atol=1e-12)
     mpi.barrier()
     restarted = cd.Lattice(thc, obe, E, prefix="svo_dlr", outdir=out, dlr_wmax=5.0, dlr_eps=1e-10)
     restarted.start()

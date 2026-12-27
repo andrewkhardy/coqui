@@ -123,14 +123,15 @@ def test_embed_impurities_full_and_density_pi():
 
 
 class _Density:
-    """solve_density stub: N(mu) = 2 + 3 mu, counted."""
+    """solve_density stub: N(mu) = 2 + 3 mu + noise, counted."""
     def __init__(self):
         self.calls = 0
+        self.noise = lambda: 0.0
 
     def __call__(self, Delta, Eimp, h_int, D0, **params):
         self.calls += 1
         mu = -Eimp[0][0, 0]
-        occ = (2.0 + 3.0 * mu) / 2
+        occ = (2.0 + 3.0 * mu + self.noise()) / 2
         return SolverResults(Solver=type("S", (), {"orbital_occupations": {"up_0": np.eye(1) * occ, "down_0": np.eye(1) * occ}})())
 
 
@@ -156,7 +157,8 @@ def test_match_density_warm_start():
 
 def test_match_density_secant_step():
     """The solve that ends the search is only within the tolerance; the mu returned is at N_loc, by the secant step
-    (N linear here), with no solve more, whether the first solve matched or a bracket closed."""
+    (N linear here), with no solve more, whether the first solve matched or a bracket closed. A first solve that
+    matches with no slope known takes one more, which measures it, or two if noise makes N fall."""
     G = BlockGf(mesh=MESH_F, gf_struct=[("up_0", 1), ("down_0", 1)])
     for _, g in G:
         for k, w in enumerate(MESH_F):
@@ -167,8 +169,15 @@ def test_match_density_secant_step():
         f = _Density()
         levels, mu, _ = match_density(f, None, E, None, None, G, tolerance=0.03, mu0=mu0, dn_dmu=slope)
         assert f.calls == calls and np.isclose(mu, exact, atol=1e-12) and np.isclose(levels[0][0, 0], -mu)
-    f = _Density()                                               # no slope yet: the solve's own mu
-    assert match_density(f, None, E, None, None, G, tolerance=0.03, mu0=exact + 0.008)[1] == exact + 0.008
+    for mu0 in (exact + 0.008, exact - 0.008, exact):
+        f = _Density()
+        _, mu, slope = match_density(f, None, E, None, None, G, tolerance=0.03, mu0=mu0)
+        assert f.calls == 2 and np.isclose(mu, exact, atol=1e-12) and np.isclose(slope, 3.0)
+    noise = iter([0.01, 0.5, 0.0])
+    f = _Density()
+    f.noise = lambda: next(noise)
+    _, mu, slope = match_density(f, None, E, None, None, G, tolerance=0.03, mu0=exact)
+    assert f.calls == 3 and 2.9 < slope < 3.1 and abs(mu - exact) < 0.0035
 
 
 def kanamori_tensor(n_orb, U, Up, J):
@@ -396,3 +405,114 @@ def test_ir_filter_matrix():
     assert np.abs(P @ g - g).max() < 10 * 10 * iaft.eps * iaft.lmbda
     r = np.random.default_rng(1).normal(size=iaft.nt_f)
     assert np.abs(P @ (r - P @ r)).max() < 1e-8 * np.abs(r).max()
+
+
+def _lattice(**attributes):
+    """A Lattice without its GW checkpoint: only the given attributes."""
+    from coqui.dmft.lattice import Lattice
+    gw = Lattice.__new__(Lattice)
+    for name, value in attributes.items():
+        setattr(gw, name, value)
+    return gw
+
+
+def test_embedded_sigma_is_filtered():
+    """_embed_local leaves nothing beyond the DLR of 10 eps beta wmax in Sigma_imp and Sigma_DC, as _filter_sigma
+    leaves none in Sigma_GW, and returns what lies inside it unchanged."""
+    from coqui.utils.imag_axes_ft import IAFT
+    from coqui.dmft.triqs_utils import ir_filter_matrix
+    iaft = IAFT(beta=100.0, wmax=10.0, eps=1e-11, basis="dlr", verbose=False)
+    P, tau, rng = ir_filter_matrix(iaft), iaft.tau_mesh('f'), np.random.default_rng(3)
+    clean = -np.exp(-np.multiply.outer(tau, [[2.0, 3.0], [3.0, 5.0]])) / (1 + np.exp(-iaft.beta * 2.0))
+    beyond = rng.normal(size=(iaft.nt_f, 2, 2))
+    beyond = 1e-6 * (beyond - np.tensordot(P, beyond, axes=(1, 0)))
+    sigma = {"Sigma_iw_data": clean + beyond, "Sigma_iw_dc_data": 0.5 * clean - beyond}
+    zero_w = np.zeros((iaft.nw_b // 2 + 1, 2, 2))
+    results = {"gf_struct": GF_STRUCT, "Sigma_infty": [np.eye(2)] * 2, "Sigma_infty_dc": [np.eye(2)] * 2,
+               "Pi_iw_data": [zero_w], "Pi_iw_dc_data": [zero_w],
+               **{k: [iaft.tau_to_w(s.astype(complex), 'f')] * 2 for k, s in sigma.items()}}
+    gw = _lattice(iaft=iaft, E=_Embedding(), E2=_Embedding(), _results=[results], spin_average=True)
+    gw._embed_local()
+    for key, factor in (("imp", 1.0), ("dc", 0.5)):
+        s = iaft.w_to_tau(gw._embedded[0][key], 'f')[:, 0, 0]
+        assert np.abs(s - np.tensordot(P, s, axes=(1, 0))).max() < 1e-9
+        assert np.abs(s - factor * clean).max() < 1e-7
+
+
+def test_damping():
+    """_damp: Sigma_imp with mixing, Sigma_DC with the lattice GW's gw_mixing, Pi_DC not at all; the first iteration
+    mixes Sigma_imp with an undamped Sigma_DC."""
+    keys = ("Sigma_infty", "Sigma_infty_dc", "Sigma_iw_data", "Sigma_iw_dc_data", "Pi_iw_data", "Pi_iw_dc_data")
+    gw = _lattice(mixing=0.3, gw_mixing=0.1, _prev=None)
+    gw._results = [{k: [np.array([float(not k.endswith(("dc", "dc_data")))])] for k in keys}]
+    gw._damp()
+    assert np.allclose([gw._results[0][k][0][0] for k in keys], [0.3, 0.0, 0.3, 0.0, 1.0, 0.0])
+    gw._results = [{k: [np.array([1.0])] for k in keys}]
+    gw._damp()
+    assert np.allclose([gw._results[0][k][0][0] for k in keys], [0.51, 0.1, 0.51, 0.1, 1.0, 1.0])
+
+
+def test_pi_dc_follows_the_screening_g():
+    """_local_pi: Pi_DC is Pi_RPA of the G_loc it is asked for, averaged over the site group, whatever Pi_DC the
+    results hold; Pi_imp is the results'. Nothing is embedded before the first embed."""
+    from coqui.utils.imag_axes_ft import IAFT
+    from coqui.dmft.weiss import eval_pi_rpa
+    iaft = IAFT(beta=100.0, wmax=10.0, eps=1e-11, basis="dlr", verbose=False)
+    tau, swap = iaft.tau_mesh('f'), np.array([[0.0, 1.0], [1.0, 0.0]])
+
+    def pi(levels):
+        G = np.zeros((iaft.nt_f, 2, 2, 2), dtype=complex)
+        for a, e in enumerate(levels):
+            G[:, :, a, a] = (-np.exp(-tau * e) / (1 + np.exp(-iaft.beta * e)))[:, None]
+        return G, iaft.tau_to_w_phsym(eval_pi_rpa(G, density_only=False), 'b')
+
+    G, _ = pi([0.1, 0.3])
+    average = 0.5 * (G + np.einsum('ab,...bc,dc->...ad', swap, G, swap))
+    expected = iaft.tau_to_w_phsym(eval_pi_rpa(average, density_only=False), 'b')
+    stale = pi([0.5, 0.5])[1]
+    sigma = [np.zeros((iaft.nw_f, 2, 2), dtype=complex)] * 2
+    results = {"gf_struct": GF_STRUCT, "Sigma_infty": [np.eye(2)] * 2, "Sigma_infty_dc": [np.eye(2)] * 2,
+               "Sigma_iw_data": sigma, "Sigma_iw_dc_data": sigma, "Pi_iw_data": [2 * stale], "Pi_iw_dc_data": [stale]}
+    gw = _lattice(iaft=iaft, E=_Embedding(), E2=_Embedding(), _results=[results], spin_average=True, density_only=False,
+                  site_groups=[[np.eye(2), swap]], _gloc=(("embed", 3), [G]), _embedded=None)
+    assert gw._local_pi("embed", 3) is None
+    gw._embedded = (None, None)
+    pi_w = gw._local_pi("embed", 3)
+    assert np.allclose(pi_w["dc"], expected, rtol=0, atol=1e-12 * np.abs(expected).max())
+    assert np.allclose(pi_w["imp"], 2 * stale, rtol=0, atol=1e-12 * np.abs(stale).max())
+
+
+def test_site_groups():
+    """_symmetrize on a two-site dimer: G, V and W come out invariant under the mirror, a symmetric input unchanged,
+    and a violation beyond SITE_SYMMETRY_MAX raises, in W also when only its 0.05 Ha mode breaks the mirror, which the
+    8 Ha one hides at tau = 0."""
+    from coqui.utils.imag_axes_ft import IAFT
+    from coqui.dmft.lattice import SITE_SYMMETRY_MAX
+    iaft = IAFT(beta=100.0, wmax=10.0, eps=1e-11, basis="dlr", verbose=False)
+    mirror = np.array([[0.0, -1.0], [-1.0, 0.0]])
+    gw = _lattice(iaft=iaft, site_groups=[[np.eye(2), mirror]])
+    tau, rng = iaft.tau_mesh('f'), np.random.default_rng(4)
+
+    nu = np.pi * iaft.wn_mesh('b', positive_only=True) / iaft.beta
+    low, high = (iaft.w_to_tau_phsym((2 * w / (nu**2 + w**2)).astype(complex), 'b') for w in (0.05, 8.0))
+
+    def dimer(split, dv=1e-3, dw=1e-3):
+        """G(tau) of two levels at 0.1 +- split; V and the two modes of W the mirror's averages of random elements, V off
+        by dv and W's low mode by dw."""
+        levels = 0.1 + split * np.array([1.0, -1.0])
+        G = np.zeros((iaft.nt_f, 2, 2, 2), dtype=complex)
+        for a, e in enumerate(levels):
+            G[:, :, a, a] = (-np.exp(-tau * e) / (1 + np.exp(-iaft.beta * e)))[:, None]
+        flip = lambda x: 0.5 * (x + np.einsum('ae,bf,cg,dh,...efgh->...abcd', *[mirror] * 4, x))
+        V, W_low, W_high = (flip(rng.random((2,) * 4)) + d * rng.random((2,) * 4) for d in (dv, dw, 0.0))
+        return G, V, -np.multiply.outer(high, W_high) - 0.01 * np.multiply.outer(low, W_low)
+
+    G, V, W = gw._symmetrize(0, *dimer(5e-4))
+    assert np.allclose(G, np.einsum('ab,...bc,dc->...ad', mirror, G, mirror), rtol=0, atol=1e-14)
+    for x in (V, W):
+        assert np.allclose(x, np.einsum('ae,bf,cg,dh,...efgh->...abcd', *[mirror] * 4, x), rtol=0, atol=1e-14)
+    again = gw._symmetrize(0, G, V, W)
+    assert all(np.allclose(x, y, rtol=0, atol=1e-14) for x, y in zip(again, (G, V, W)))
+    for broken in (dict(split=SITE_SYMMETRY_MAX), dict(split=5e-4, dv=1.0), dict(split=5e-4, dw=1.0)):
+        with pytest.raises(RuntimeError, match="lost the crystal's symmetry"):
+            gw._symmetrize(0, *dimer(**broken))
