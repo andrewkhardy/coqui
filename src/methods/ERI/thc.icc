@@ -158,15 +158,17 @@ auto thc::chol_metric_impl_ibz(int iq, int nIpts, nda::range a_range, nda::range
   if( not mf->has_wfc_grid() or mf->fft_grid_dim() == rho_g.mesh() )
   {  
     auto dPsia = mf::read_distributed_orbital_set<local_CArray_t>(*mf,mpi->comm,'r',{mpi->comm.size(),1},
-				       nda::range(0,nspins),nda::range(0,nkpts_ibz),a_range,{1,1}); 
+				       nda::range(0,nspins),nda::range(0,nkpts_ibz),a_range,{1,1});
     auto dPloc = dPsia.local();
     nda::tensor::scale(Znorm, dPloc);
-    local_CArray_t T = dPloc;
-    long ir = 0;
-    for( auto& v : ir_r_set )
-      for( auto i : v )
-        dPloc(all,ir++) = T(all,i); 
-    math::nda::redistribute(dPsia,distPsia);  
+    { // T is freed before the redistribution
+      local_CArray_t T = dPloc;
+      long ir = 0;
+      for( auto& v : ir_r_set )
+        for( auto i : v )
+          dPloc(all,ir++) = T(all,i);
+    }
+    math::nda::redistribute(dPsia,distPsia);
   } else {
     auto wfc_to_rho = swfc_to_rho.local();
     auto dPsia = mf::read_distributed_orbital_set<local_CArray_t>(*mf,mpi->comm,'w',{mpi->comm.size(),1},
@@ -187,11 +189,13 @@ auto thc::chol_metric_impl_ibz(int iq, int nIpts, nda::range a_range, nda::range
     }
     F.backward(P4d);
     nda::tensor::scale(Znorm, psir);
-    local_CArray_t T = psir;
-    long ir = 0;
-    for( auto& v : ir_r_set )
-      for( auto i : v )
-        psir(all,ir++) = T(all,i);
+    { // T is freed before the redistribution
+      local_CArray_t T = psir;
+      long ir = 0;
+      for( auto& v : ir_r_set )
+        for( auto i : v )
+          psir(all,ir++) = T(all,i);
+    }
     math::nda::redistribute(dPsir,distPsia);
   }
   Timer.stop("DistOrbs");
