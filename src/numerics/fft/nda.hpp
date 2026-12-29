@@ -129,10 +129,10 @@ fftplan_t create_plan_many(IOMat && A, const unsigned flags = FFT_DEFAULT)
   static_assert( A_t::layout_t::is_stride_order_C(), "c-ordering mismatch.");
   static_assert( ::nda::get_rank<A_t> > 1," Rank > 1 required.");
   static_assert( ::nda::get_rank<A_t> >= 2 and ::nda::get_rank<A_t> <= 4, "Rank mismatch");  
+  if( A.shape()[0] == 0 ) return fftplan_t{};   // empty batch: nothing to transform
   auto inembed = impl::strides_to_embed_dims<::nda::get_rank<A_t>-1, long int>(
 							A.indexmap().strides(), A.shape()[1]);
 
-  utils::check( A.shape()[0] > 0 , "math::fft::create_plan_many: howmany=0. "); 
   if constexpr (::nda::mem::on_host<IOMat>) {
     if( flags == FFT_DEFAULT)
       return impl::host::create_plan_many<::nda::get_rank<A_t>-1>(A.shape().data()+1,int(A.shape()[0]),A.data(), 
@@ -171,7 +171,7 @@ fftplan_t create_plan_many(IMat && A, OMat && B, const unsigned flags = FFT_DEFA
   static_assert( ::nda::get_rank<A_t> >= 2 and ::nda::get_rank<A_t> <= 4, "Rank mismatch");  
   static_assert( ::nda::get_rank<A_t> == ::nda::get_rank<B_t>, "math::fft::create_plan: Rank mismatch.");
   utils::check( A.shape() == B.shape(), "math::fft::create_plan: Shape mismatch.");
-  utils::check( A.shape()[0] > 0 , "math::fft::create_plan_many: howmany=0. "); 
+  if( A.shape()[0] == 0 ) return fftplan_t{};   // empty batch: nothing to transform
   auto inembed = impl::strides_to_embed_dims<::nda::get_rank<A_t>-1, long int>(
 							A.indexmap().strides(), A.shape()[1]);
   auto onembed = impl::strides_to_embed_dims<::nda::get_rank<B_t>-1, long int>(
@@ -239,6 +239,7 @@ void fwdfft(fftplan_t& p, IMat && A)
 {
   using A_t = typename std::decay_t<IMat>; 
   static_assert( A_t::layout_t::is_stride_order_C(), "c-ordering mismatch.");
+  if(p.fwd == nullptr and A.size() == 0) return;   // plan of an empty batch
   if(p.howmany < 1) {
     utils::check(::nda::get_rank<A_t> == p.rank, "fwdfft: Rank mismatch: rank(A):{}, p.rank:{}, howmany:{}",::nda::get_rank<A_t>,p.rank,p.howmany);
   } else {
@@ -265,6 +266,7 @@ void fwdfft(fftplan_t& p, IMat && A, OMat && B)
   static_assert( B_t::layout_t::is_stride_order_C(), "c-ordering mismatch.");
   static_assert( ::nda::get_rank<A_t> == ::nda::get_rank<B_t>, "fwdfft: Rank mismatch.");
   utils::check(A.shape() == B.shape(), "fwdfft: Wrong shapes.");
+  if(p.fwd == nullptr and A.size() == 0) return;   // plan of an empty batch
   if(p.howmany < 1) {
     utils::check(::nda::get_rank<A_t> == p.rank, "fwdfft: Rank mismatch: rank(A):{}, p.rank:{}, howmany:{}",::nda::get_rank<A_t>,p.rank,p.howmany);
   } else {
@@ -288,6 +290,7 @@ void invfft(fftplan_t& p, IMat && A)
 {
   using A_t = typename std::decay_t<IMat>;
   static_assert( A_t::layout_t::is_stride_order_C(), "c-ordering mismatch.");
+  if(p.fwd == nullptr and A.size() == 0) return;   // plan of an empty batch
   if(p.howmany < 1) {
     utils::check(::nda::get_rank<A_t> == p.rank, "invfft: Rank mismatch: rank(A):{}, p.rank:{}, howmany:{}",::nda::get_rank<A_t>,p.rank,p.howmany);
   } else {
@@ -312,6 +315,7 @@ void invfft(fftplan_t& p, IMat && A, OMat && B)
   static_assert( B_t::layout_t::is_stride_order_C(), "c-ordering mismatch.");
   static_assert( ::nda::get_rank<A_t> == ::nda::get_rank<B_t>, "invfft: Rank mismatch.");
   utils::check(A.shape() == B.shape(), "Shape mismatch.");
+  if(p.fwd == nullptr and A.size() == 0) return;   // plan of an empty batch
   if(p.howmany < 1) {
     utils::check(::nda::get_rank<A_t> == p.rank, "invfft: Rank mismatch: rank(A):{}, p.rank:{}, howmany:{}",::nda::get_rank<A_t>,p.rank,p.howmany);
   } else {

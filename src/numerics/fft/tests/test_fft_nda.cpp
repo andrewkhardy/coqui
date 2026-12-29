@@ -279,11 +279,32 @@ void basic_plan_c()
   } // 3D tests
 }
 
+// A rank without transforms: 60 of them over 64 ranks leave 4 idle, whose batches are empty.
+template<typename T, MEMORY_SPACE MEM>
+void empty_batch()
+{
+  memory::array<MEM, T, 4> A(0,4,4,4), B(0,4,4,4);
+  math::nda::fft<true> in_place(A), out_of_place(A,B);
+  in_place.forward(A);
+  in_place.backward(A);
+  out_of_place.forward(A,B);
+  out_of_place.backward(A,B);
+  REQUIRE(A.size() == 0);
+}
+
 TEST_CASE("fft_nda", "[fft]")
 {
  basic_plan_c<ComplexType,HOST_MEMORY>();
 #if defined(ENABLE_DEVICE)
  basic_plan_c<ComplexType,DEVICE_MEMORY>();
+#endif
+}
+
+TEST_CASE("fft_nda_empty_batch", "[fft]")
+{
+ empty_batch<ComplexType,HOST_MEMORY>();
+#if defined(ENABLE_DEVICE)
+ empty_batch<ComplexType,DEVICE_MEMORY>();
 #endif
 }
 
